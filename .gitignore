@@ -21,3 +21,6 @@ ENV/
 
 # hello_imgui window layout settings
 SpaceSim.ini
+
+# per-user view settings
+spacesim_settings.toml

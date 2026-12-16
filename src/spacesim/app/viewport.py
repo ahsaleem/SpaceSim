@@ -61,7 +61,8 @@ class Viewport:
         draw.add_image(
             imgui.ImTextureRef(tex.glo), top_left, bottom_right, imgui.ImVec2(0, 1), imgui.ImVec2(1, 0)
         )
-        self._labels(state, top_left.x, top_left.y, w, h)
+        if state.options.show_labels:
+            self._labels(state, top_left.x, top_left.y, w, h)
         self._focus_combo(state, top_left)
 
     def _over_combo(self) -> bool:

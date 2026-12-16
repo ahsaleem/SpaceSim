@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from imgui_bundle import imgui
+from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, session
 from spacesim.app.format import (
@@ -18,15 +18,30 @@ from spacesim.app.format import (
 )
 from spacesim.app.hierarchy_view import Node, chunk_children, remove_message, tree
 from spacesim.app.orbit_preview import PreviewView
+from spacesim.app.settings import (
+    AMBIENT_RANGE,
+    INTENSITY_RANGE,
+    MIN_PX_RANGE,
+    TRAIL_LENGTH_RANGE,
+)
 from spacesim.app.state import AppState, Pending
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
 from spacesim.core.bodies import Body
 from spacesim.core.hierarchy import osculating_elements
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
+from spacesim.render.lighting import COLOR_TEMPERATURES, LightMode
+from spacesim.render.trails import Trails
 
 TOOLBAR_SLIDER_WIDTH = 220.0
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
+
+LIGHTING_WINDOW = "Lighting & display"
+LIGHT_MODE_LABELS = {
+    LightMode.STARS: "Stars",
+    LightMode.HEADLIGHT: "Camera headlight",
+    LightMode.FIXED: "Fixed direction",
+}
 
 _remove_request: dict = {"body_id": None}
 
@@ -409,4 +424,102 @@ def menu_bar(state: AppState) -> None:
         _, opts.show_orbits = imgui.menu_item("Orbits", "", opts.show_orbits)
         _, opts.show_trails = imgui.menu_item("Trails", "", opts.show_trails)
         _, opts.exaggerate = imgui.menu_item("Exaggerate sizes", "", opts.exaggerate)
+        imgui.separator()
+        if imgui.menu_item("Lighting & display...", "", False)[0]:
+            window = hello_imgui.get_runner_params().docking_params.dockable_window_of_name(
+                LIGHTING_WINDOW
+            )
+            if window is not None:
+                window.is_visible = True
+                window.focus_window_at_next_frame = True
         imgui.end_menu()
+
+
+def direction_to_angles(direction) -> tuple[float, float]:
+    """(azimuth, elevation) in degrees of a world-space direction (azimuth about +z from +x)."""
+    x, y, z = (float(c) for c in direction)
+    n = math.sqrt(x * x + y * y + z * z)
+    if n == 0:
+        return 0.0, 0.0
+    return math.degrees(math.atan2(y, x)), math.degrees(math.asin(max(-1.0, min(1.0, z / n))))
+
+
+def angles_to_direction(azimuth_deg: float, elevation_deg: float) -> tuple[float, float, float]:
+    az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+    return (math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el))
+
+
+def set_trail_length(state: AppState, length: int) -> None:
+    """Change the trail capacity; the old trails are replaced by empty ones of the new size."""
+    if length != state.options.trail_length:
+        state.options.trail_length = length
+        state.trails = Trails(length)
+
+
+_custom_colour = {"on": False}  # the user picked "Custom" (even if the colour equals a preset)
+
+
+def _temperature_name(color) -> str:
+    if _custom_colour["on"]:
+        return "Custom"
+    for name, rgb in COLOR_TEMPERATURES.items():
+        if tuple(rgb) == tuple(color):
+            return name
+    return "Custom"
+
+
+def lighting_panel(state: AppState) -> None:
+    """Lighting and display options. These are view settings: they never dirty the scenario."""
+    opts = state.options
+    pct = opts.light_intensity * 100.0
+    lo, hi = INTENSITY_RANGE[0] * 100.0, INTENSITY_RANGE[1] * 100.0
+    changed, pct = imgui.slider_float("Intensity (%)", pct, lo, hi, "%.0f")
+    typed, pct = imgui.input_float("Intensity typed (%)", pct, 0.0, 0.0, "%.0f")
+    if changed or typed:
+        opts.light_intensity = min(max(pct, lo), hi) / 100.0
+
+    current = _temperature_name(opts.light_color)
+    if imgui.begin_combo("Colour", current):
+        for name, rgb in COLOR_TEMPERATURES.items():
+            if imgui.selectable(name, name == current)[0]:
+                opts.light_color = tuple(rgb)
+                _custom_colour["on"] = False
+        if imgui.selectable("Custom", current == "Custom")[0]:
+            _custom_colour["on"] = True
+        imgui.end_combo()
+    if current == "Custom":
+        _, rgb = imgui.color_edit3("Custom colour", list(opts.light_color))
+        opts.light_color = (rgb[0], rgb[1], rgb[2])
+
+    amb = opts.ambient * 100.0
+    changed, amb = imgui.slider_float(
+        "Ambient (%)", amb, AMBIENT_RANGE[0] * 100.0, AMBIENT_RANGE[1] * 100.0, "%.1f"
+    )
+    if changed:
+        opts.ambient = amb / 100.0
+
+    if imgui.begin_combo("Light source", LIGHT_MODE_LABELS[opts.light_mode]):
+        for mode, label in LIGHT_MODE_LABELS.items():
+            if imgui.selectable(label, mode == opts.light_mode)[0]:
+                opts.light_mode = mode
+        imgui.end_combo()
+    if opts.light_mode == LightMode.FIXED:
+        az, el = direction_to_angles(opts.fixed_direction)
+        a_changed, az = imgui.slider_float("Azimuth (deg)", az, -180.0, 180.0, "%.0f")
+        e_changed, el = imgui.slider_float("Elevation (deg)", el, -90.0, 90.0, "%.0f")
+        if a_changed or e_changed:
+            opts.fixed_direction = angles_to_direction(az, el)
+
+    imgui.separator()
+    _, opts.show_orbits = imgui.checkbox("Orbits", opts.show_orbits)
+    _, opts.show_trails = imgui.checkbox("Trails", opts.show_trails)
+    _, opts.show_labels = imgui.checkbox("Labels", opts.show_labels)
+    _, opts.exaggerate = imgui.checkbox("Exaggerate sizes", opts.exaggerate)
+    _, opts.min_px = imgui.slider_float(
+        "Minimum size (px)", opts.min_px, MIN_PX_RANGE[0], MIN_PX_RANGE[1], "%.1f"
+    )
+    changed, length = imgui.slider_int(
+        "Trail length", opts.trail_length, TRAIL_LENGTH_RANGE[0], TRAIL_LENGTH_RANGE[1]
+    )
+    if changed:
+        set_trail_length(state, length)
