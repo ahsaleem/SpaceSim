@@ -104,3 +104,28 @@ def test_closed_conic_passes_through_the_current_position():  # final review I2
     pts = conic_points(el, 256)
     start = r + [1e9, 2e9, 0]
     assert np.linalg.norm(pts - start, axis=1).min() < 1.0  # metres, not thousands of km
+
+
+def test_time_to_periapsis_from_apoapsis_is_half_period():
+    from spacesim.core.kepler import time_to_true_anomaly
+
+    el = OrbitalElements(p=8e6 * (1 - 0.04), e=0.2, i=0.0, raan=0.0, argp=0.0, nu=math.pi)
+    assert time_to_true_anomaly(el, MU, 0.0) == pytest.approx(el.period(MU) / 2, rel=1e-9)
+
+
+@pytest.mark.parametrize("nu0", [0.0, 1.0, 3.0, 5.5])
+@pytest.mark.parametrize("target", [0.0, 1.0, 3.0, 5.5])
+def test_time_to_true_anomaly_is_positive_and_below_period(nu0, target):
+    from spacesim.core.kepler import time_to_true_anomaly
+
+    el = OrbitalElements(p=7.5e6, e=0.3, i=0.2, raan=0.1, argp=0.4, nu=nu0)
+    t = time_to_true_anomaly(el, MU, target)
+    assert 0.0 < t <= el.period(MU)
+
+
+def test_time_to_true_anomaly_rejects_open_orbit():
+    from spacesim.core.kepler import time_to_true_anomaly
+
+    el = OrbitalElements(p=1e7, e=1.5, i=0.0, raan=0.0, argp=0.0, nu=0.1)
+    with pytest.raises(ValueError):
+        time_to_true_anomaly(el, MU, 0.0)

@@ -96,6 +96,16 @@ def true_to_mean(nu: float, e: float) -> float:
     return _wrap(E - e * math.sin(E))
 
 
+def time_to_true_anomaly(el: OrbitalElements, mu: float, nu_target: float) -> float:
+    """Smallest positive time from el.nu to nu_target on an elliptic orbit."""
+    if el.is_open:
+        raise ValueError("orbit is open")
+    dM = _wrap(true_to_mean(_wrap(nu_target), el.e) - true_to_mean(el.nu, el.e))
+    if dM < 1e-12:
+        dM = TWO_PI
+    return dM / (TWO_PI / el.period(mu))
+
+
 def _perifocal_to_inertial(el: OrbitalElements) -> np.ndarray:
     """Rotation Rz(raan) @ Rx(i) @ Rz(argp)."""
     cO, sO = math.cos(el.raan), math.sin(el.raan)

@@ -3,12 +3,15 @@
 import math
 from bisect import bisect_right
 from dataclasses import dataclass
+from enum import StrEnum
 
 import numpy as np
 
 from spacesim.core.bodies import Body
-from spacesim.core.hierarchy import find_primary
+from spacesim.core.hierarchy import find_primary, osculating_elements
+from spacesim.core.kepler import _wrap, time_to_true_anomaly
 from spacesim.core.propulsion import Maneuver, burn_frame, delta_v_remaining, mass_after
+from spacesim.core.units import G
 from spacesim.core.world import World
 
 
@@ -75,3 +78,45 @@ def schedule(body: Body, m: Maneuver) -> int:
     index = bisect_right([n.time for n in body.maneuvers], m.time)
     body.maneuvers.insert(index, m)
     return index
+
+
+class NodeAt(StrEnum):
+    PERIAPSIS = "Next periapsis"
+    APOAPSIS = "Next apoapsis"
+    ASCENDING = "Ascending node"
+    DESCENDING = "Descending node"
+    IN = "In..."
+
+
+_EQUATORIAL_TOL = 1e-3  # rad
+
+
+def node_time(world: World, body_id: int, at: NodeAt, duration: float = 0.0) -> float:
+    """Absolute sim time at which to place a node."""
+    if at is NodeAt.IN:
+        if not duration > 0.0:
+            raise ValueError("duration must be > 0")
+        return world.time + duration
+    found = osculating_elements(world, body_id)
+    if found is None:
+        raise ValueError("no primary to measure the orbit against")
+    primary_id, el = found
+    if el.is_open:
+        raise ValueError("orbit is open")
+    if at in (NodeAt.ASCENDING, NodeAt.DESCENDING) and (
+        el.i < _EQUATORIAL_TOL or el.i > math.pi - _EQUATORIAL_TOL
+    ):
+        raise ValueError("orbit is equatorial")
+    target = {
+        NodeAt.PERIAPSIS: 0.0,
+        NodeAt.APOAPSIS: math.pi,
+        NodeAt.ASCENDING: -el.argp,
+        NodeAt.DESCENDING: math.pi - el.argp,
+    }[at]
+    mu = G * (world.get(body_id).mass + world.get(primary_id).mass)
+    return world.time + time_to_true_anomaly(el, mu, _wrap(target))
+
+
+def planned_delta_v(body: Body) -> float:
+    """Total delta-v (m/s) of the body's scheduled nodes."""
+    return sum(m.dv for m in body.maneuvers)
