@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
 
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, new_sim_dialog, panels
+from spacesim.app.prediction_view import update_prediction
 from spacesim.app.settings import SETTINGS_FILE, load_options, save_options
 from spacesim.app.state import AppState, Pending
 from spacesim.app.viewport import Viewport
@@ -93,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         state.trails.record(sim.world)
         commands.sync_after_world_change(state)
+        update_prediction(state, time.perf_counter())
         frame["n"] += 1
         if args.frames is not None and frame["n"] >= args.frames:
             dialogs.perform(state, Pending.QUIT)

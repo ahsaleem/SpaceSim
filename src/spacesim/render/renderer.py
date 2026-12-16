@@ -12,6 +12,7 @@ import numpy as np
 from spacesim.core.bodies import BodyKind
 from spacesim.core.hierarchy import osculating_elements
 from spacesim.core.kepler import OrbitalElements, conic_points
+from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
@@ -33,6 +34,12 @@ GHOST_COLOR = (1.0, 0.85, 0.2, 0.9)
 GHOST_POINTS = 256
 LINE_VERTEX_BYTES = 7 * 4  # position (3f) + RGBA (4f)
 LINE_INITIAL_VERTICES = 65536
+PHASE_COLORS = (  # predicted path, by how many burns came before a segment
+    (0.75, 0.75, 0.75, 0.8),
+    (1.0, 0.6, 0.15, 0.9),
+    (0.25, 0.8, 1.0, 0.9),
+    (0.9, 0.35, 0.9, 0.9),
+)
 
 _MODE_LIT, _MODE_EMISSIVE, _MODE_BLACK_HOLE = 0, 1, 2
 _GLOW_STAR, _GLOW_RING = 0, 1
@@ -175,6 +182,7 @@ class Renderer:
         selected_id: int | None,
         trails: Trails | None = None,
         ghost: Ghost | None = None,
+        prediction: PredictedPath | None = None,
     ) -> moderngl.Texture | None:
         if w < 1 or h < 1:
             return None
@@ -187,7 +195,9 @@ class Renderer:
             self._fbo.depth_mask = True
             self._fbo.clear(*CLEAR_COLOR, depth=1.0)
             if len(world):
-                self._draw_world(world, camera, w, h, options, selected_id, trails, ghost)
+                self._draw_world(
+                    world, camera, w, h, options, selected_id, trails, ghost, prediction
+                )
             self.ctx.blend_func = moderngl.DEFAULT_BLENDING
         return self._color
 
@@ -201,6 +211,7 @@ class Renderer:
         selected_id: int | None,
         trails: Trails | None,
         ghost: Ghost | None = None,
+        prediction: PredictedPath | None = None,
     ) -> None:
         origin = np.zeros(3)
         if camera.target_id is not None:
@@ -259,11 +270,15 @@ class Renderer:
             self._set(prog, "u_selected", body.id == selected_id)
             self._sphere.render(moderngl.TRIANGLES)
 
-        self._draw_lines(world, origin, view, proj, options, selected_id, trails, ghost)
+        self._draw_lines(
+            world, origin, view, proj, options, selected_id, trails, ghost, prediction
+        )
         if glows:
             self._draw_glows(glows, view, proj)
 
-    def _line_vertices(self, world, origin, options, selected_id, trails, ghost=None):
+    def _line_vertices(
+        self, world, origin, options, selected_id, trails, ghost=None, prediction=None
+    ):
         """Build (mode, vertex array) pieces in float64 relative to the origin, then cast."""
         pieces: list[tuple[int, np.ndarray]] = []
 
@@ -314,12 +329,34 @@ class Renderer:
                 if pts.any():
                     pairs = dash(pts + centre, closed=not ghost.elements.is_open)
                     add(moderngl.LINES, pairs, np.asarray(GHOST_COLOR, dtype=np.float32))
+        if prediction is not None:
+            try:
+                centre = world.pos[world.index_of(prediction.reference_id)] - origin
+            except KeyError:
+                centre = None  # the reference body is gone: nothing to draw around
+            if centre is not None:
+                self._add_prediction(add, prediction, centre)
         return pieces
 
+    @staticmethod
+    def _add_prediction(add, prediction: PredictedPath, centre: np.ndarray) -> None:
+        """One line strip per segment; a burn's sample sits in both neighbours, so none has a gap."""
+        if not prediction.offsets:
+            return
+        offsets = np.asarray(prediction.offsets, dtype=np.float64)
+        segment = np.asarray(prediction.segment)
+        for seg in np.unique(segment):
+            pts = offsets[segment == seg]
+            if len(pts) >= 2:
+                rgba = PHASE_COLORS[min(int(seg), len(PHASE_COLORS) - 1)]
+                add(moderngl.LINE_STRIP, pts + centre, np.asarray(rgba, dtype=np.float32))
+
     def _draw_lines(
-        self, world, origin, view, proj, options, selected_id, trails, ghost=None
+        self, world, origin, view, proj, options, selected_id, trails, ghost=None, prediction=None
     ) -> None:
-        pieces = self._line_vertices(world, origin, options, selected_id, trails, ghost)
+        pieces = self._line_vertices(
+            world, origin, options, selected_id, trails, ghost, prediction
+        )
         if not pieces:
             return
         total = sum(len(v) for _, v in pieces)

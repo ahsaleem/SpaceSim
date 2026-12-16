@@ -1,0 +1,221 @@
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from spacesim.app import commands
+from spacesim.app.prediction_view import (
+    PREDICTION_REFRESH,
+    PREDICTION_SLICE,
+    prediction_markers,
+    update_prediction,
+)
+from spacesim.app.state import AppState
+from spacesim.core.prediction import Marker, MarkerKind
+from spacesim.core.propulsion import Engine, Maneuver
+from spacesim.core.scenario import load_scenario
+from spacesim.render.camera import OrbitCamera
+from spacesim.render.renderer import RenderOptions
+from spacesim.render.trails import Trails
+
+
+@pytest.fixture
+def state():
+    sc = load_scenario("scenarios/earth_moon.toml")
+    s = AppState(sc, Path("scenarios/earth_moon.toml"), OrbitCamera(), RenderOptions(), Trails())
+    commands.focus(s, sc.simulation.world.find("Earth").id)
+    return s
+
+
+def world(s):
+    return s.scenario.simulation.world
+
+
+def iss(s):
+    return world(s).find("ISS")
+
+
+def arm(s, nodes=()):
+    """Select the ISS and give it an engine (and nodes)."""
+    craft = iss(s)
+    craft.engine = Engine(300.0, 1000.0)
+    for m in nodes:
+        commands_schedule(craft, m)
+    commands.select(s, craft.id)
+    return craft
+
+
+def commands_schedule(craft, m):
+    from spacesim.core.maneuvers import schedule
+
+    schedule(craft, m)
+
+
+def finish(s):
+    for _ in range(2000):
+        update_prediction(s, 0.0, slice_s=1.0)
+        if s.prediction.path.done:
+            return s.prediction.path
+    raise AssertionError("never finished")
+
+
+def test_no_prediction_without_engine_or_plan(state):
+    commands.select(state, iss(state).id)
+    update_prediction(state, 0.0)
+    assert state.prediction is None  # no engine
+    iss(state).engine = Engine(300.0, 1000.0)
+    update_prediction(state, 0.0)
+    assert state.prediction is None  # engine, but no nodes and no draft
+    commands.select(state, world(state).find("Moon").id)
+    update_prediction(state, 0.0)
+    assert state.prediction is None
+
+
+def test_prediction_starts_for_selected_craft_with_node(state):
+    craft = arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 1.0)
+    assert state.prediction is not None and state.prediction.path.craft_id == craft.id
+    assert state.prediction_started == 1.0
+    assert state.prediction_key is not None
+
+
+def test_draft_burn_starts_prediction(state):
+    arm(state)
+    state.burn_draft = (100.0, 0.0, 0.0)
+    path = finish(state)
+    assert [m.kind for m in path.markers].count(MarkerKind.NODE) == 1
+    assert len(path.burns) == 1
+
+
+def test_invalid_draft_clears_prediction_instead_of_raising(state):
+    arm(state)
+    state.burn_draft = (100.0, 0.0, 0.0)
+    update_prediction(state, 0.0)
+    assert state.prediction is not None
+    state.burn_draft = (math.nan, 0.0, 0.0)
+    update_prediction(state, 0.0)
+    assert state.prediction is None and state.prediction_key is None
+    state.burn_draft = (math.inf, 0.0, 0.0)
+    update_prediction(state, 0.0)
+    assert state.prediction is None
+
+
+def test_prediction_restarts_when_nodes_change(state):
+    craft = arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 0.0)
+    first = state.prediction
+    update_prediction(state, 0.0)
+    assert state.prediction is first  # same plan: keeps going
+    commands_schedule(craft, Maneuver(world(state).time + 900.0, prograde=5.0))
+    update_prediction(state, 0.0)
+    assert state.prediction is not first
+
+
+def test_finished_prediction_refreshes_only_after_time_moves(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    finish(state)
+    done = state.prediction
+    update_prediction(state, PREDICTION_REFRESH + 1.0)
+    assert state.prediction is done  # world time has not moved
+    world(state).time += 10.0
+    update_prediction(state, 1.0)
+    assert state.prediction is done  # too soon
+    update_prediction(state, PREDICTION_REFRESH + 1.0)
+    assert state.prediction is not done
+
+
+def test_prediction_dropped_when_craft_removed(state):
+    craft = arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 0.0)
+    commands.remove_body(state, craft.id)
+    commands.sync_after_world_change(state)
+    update_prediction(state, 0.0)
+    assert state.prediction is None
+
+
+def test_prediction_dropped_when_selection_changes(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 0.0)
+    commands.select(state, world(state).find("Moon").id)
+    update_prediction(state, 0.0)
+    assert state.prediction is None
+
+
+def test_update_prediction_respects_slice(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    started = time.perf_counter()
+    update_prediction(state, 0.0)  # this call constructs the predictor
+    assert state.prediction is not None
+    assert time.perf_counter() - started < PREDICTION_SLICE + 0.005
+    started = time.perf_counter()
+    update_prediction(state, 0.0)
+    assert time.perf_counter() - started < PREDICTION_SLICE + 0.005
+
+
+def centred_on_craft_reference(s):
+    """Frame the camera on Earth, looking at the plane from afar."""
+    commands.focus(s, world(s).find("Earth").id)
+    s.camera.distance = 3e7
+
+
+def test_markers_have_expected_labels(state):
+    craft = arm(state, [Maneuver(world(state).time + 600.0, prograde=900.0)])
+    path = finish(state)
+    centred_on_craft_reference(state)
+    labels = [t for t, _, _ in prediction_markers(state, 800, 600)]
+    assert any(t.startswith("Node 1  T-00:10:00") for t in labels), labels
+    assert any(t.startswith("Pe ") for t in labels), labels
+    assert any(t.startswith("Ap ") for t in labels), labels
+    assert craft.id == path.craft_id
+
+
+def test_markers_for_a_hand_built_path_cover_every_kind(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 0.0)
+    path = state.prediction.path
+    path.markers.clear()
+    r = 7.0e6
+    for kind, name, dist in (
+        (MarkerKind.NODE, "", r),
+        (MarkerKind.PERIAPSIS, "", 7.0e6),
+        (MarkerKind.APOAPSIS, "", 1.4e7),
+        (MarkerKind.ENCOUNTER, "Moon", r),
+        (MarkerKind.IMPACT, "Mars", r),
+    ):
+        path.markers.append(Marker(kind, world(state).time + 3600.0, np.array([dist, 0.0, 0.0]), name))
+    state.camera.distance = 5e7
+    labels = {t.split(" ")[0]: t for t, _, _ in prediction_markers(state, 800, 600)}
+    assert labels["Node"] == "Node 1  T-01:00:00"
+    assert labels["Pe"] == "Pe 629 km"  # 7000 km - 6371 km
+    assert labels["Ap"] == "Ap 7,629 km"
+    assert labels["Moon"] == "Moon encounter in 01:00:00"
+    assert labels["Impact"] == "Impact with Mars in 01:00:00"
+
+
+def test_circular_orbit_has_no_apsis_labels(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=0.0)])
+    update_prediction(state, 0.0)
+    path = state.prediction.path
+    path.markers.clear()
+    t = world(state).time
+    r = 6.778e6
+    path.markers.append(Marker(MarkerKind.PERIAPSIS, t + 100.0, np.array([r, 0.0, 0.0])))
+    path.markers.append(Marker(MarkerKind.APOAPSIS, t + 200.0, np.array([r * 1.0002, 0.0, 0.0])))
+    state.camera.distance = 5e7
+    labels = [t for t, _, _ in prediction_markers(state, 800, 600)]
+    assert not any(t.startswith(("Pe ", "Ap ")) for t in labels)
+
+
+def test_markers_empty_when_reference_body_is_gone(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=900.0)])
+    finish(state)
+    state.prediction.path.reference_id = 10**9
+    assert prediction_markers(state, 800, 600) == []
+
+
+def test_markers_empty_without_prediction(state):
+    assert prediction_markers(state, 800, 600) == []
+
+

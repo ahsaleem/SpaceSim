@@ -8,7 +8,7 @@ from functools import partial
 from imgui_bundle import imgui
 
 from spacesim.app import commands
-from spacesim.app.format import format_countdown
+from spacesim.app.format import format_countdown, format_distance
 from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR
 from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body
@@ -147,6 +147,21 @@ def _add_node_row(state: AppState, body: Body) -> None:
         imgui.text_colored(ERROR_COLOR, problem)
 
 
+def _node_result(state: AppState, body: Body, node) -> str:
+    """The orbit after this node as the prediction found it: altitudes of Pe and Ap."""
+    p = state.prediction
+    if p is None or p.path.craft_id != body.id:
+        return "computing..."
+    burn = next((b for b in p.path.burns if abs(b.time - node.time) < 1e-3), None)
+    if burn is None:
+        return "computing..." if not p.path.done else "no result"
+    if burn.periapsis is None:
+        return "no orbit after this node"
+    pe = format_distance(burn.periapsis - burn.primary_radius)
+    ap = "open" if burn.apoapsis is None else format_distance(burn.apoapsis - burn.primary_radius)
+    return f"Pe {pe} / Ap {ap}"
+
+
 def _node_rows(state: AppState, body: Body) -> None:
     world = state.scenario.simulation.world
     live = {id(n) for n in body.maneuvers}
@@ -157,6 +172,7 @@ def _node_rows(state: AppState, body: Body) -> None:
         imgui.push_id(id(node))
         current = [node]  # the node as of now; a commit replaces it
         imgui.text(f"{format_countdown(node.time - world.time)}   |dv| {node.dv:.1f} m/s")
+        imgui.text(_node_result(state, body, node))
         values = [node.prograde, node.normal, node.radial]
         for comp, name in enumerate(("Prograde", "Normal", "Radial")):
 
