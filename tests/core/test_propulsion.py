@@ -11,6 +11,14 @@ def test_delta_v_remaining_matches_rocket_equation():
     assert delta_v_remaining(1000.0, Engine(320.0, 500.0)) == pytest.approx(320 * G0 * math.log(2), rel=1e-12)
 
 
+def test_delta_v_asymmetric_case_distinguishes_formulas():
+    assert delta_v_remaining(1000.0, Engine(320.0, 200.0)) == pytest.approx(320 * G0 * math.log(1000 / 800), rel=1e-12)
+
+
+def test_mass_after_matches_formula():
+    assert mass_after(1000.0, 300.0, 100.0) == pytest.approx(1000 * math.exp(-100 / (300 * G0)), rel=1e-12)
+
+
 def test_delta_v_zero_without_engine_or_propellant():
     assert delta_v_remaining(1000.0, None) == 0.0
     assert delta_v_remaining(1000.0, Engine(320.0, 0.0)) == 0.0
@@ -54,6 +62,23 @@ def test_burn_frame_zero_velocity_falls_back():
     assert degenerate
     np.testing.assert_allclose(f[0], [1, 0, 0])
     np.testing.assert_allclose(f @ f.T, np.eye(3), atol=1e-12)
+    assert np.linalg.det(f) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_burn_frame_zero_r_and_v_is_defined():
+    f, degenerate = burn_frame(np.zeros(3), np.zeros(3))
+    assert degenerate
+    assert np.all(np.isfinite(f))
+    np.testing.assert_allclose(f @ f.T, np.eye(3), atol=1e-12)
+    assert np.linalg.det(f) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_burn_frame_zero_r_with_velocity_is_defined():
+    f, degenerate = burn_frame(np.zeros(3), np.array([0, 0, 7e3]))
+    assert degenerate
+    np.testing.assert_allclose(f[0], [0, 0, 1])
+    np.testing.assert_allclose(f @ f.T, np.eye(3), atol=1e-12)
+    assert np.linalg.det(f) == pytest.approx(1.0, abs=1e-12)
 
 
 def test_burn_frame_parallel_r_v_falls_back():

@@ -51,29 +51,35 @@ def _unit(v: np.ndarray) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
+def _perpendicular(a: np.ndarray) -> np.ndarray:
+    """A unit vector perpendicular to the nonzero vector a, preferring a x z-hat."""
+    for axis in (np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])):
+        h = np.cross(a, axis)
+        if np.linalg.norm(h) > 1e-9 * np.linalg.norm(a):
+            return _unit(h)
+    raise AssertionError("unreachable: a is parallel to both z-hat and x-hat")
+
+
 def burn_frame(r_rel: np.ndarray, v_rel: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Rows are (prograde, normal, radial) unit vectors; flag is True on a fallback."""
+    """Rows are (prograde, normal, radial) unit vectors; flag is True on a fallback.
+
+    Always returns a finite, orthonormal, right-handed frame. With r ~ 0 and v ~ 0
+    the frame is the identity axes.
+    """
     r = np.asarray(r_rel, dtype=float)
     v = np.asarray(v_rel, dtype=float)
     rn = np.linalg.norm(r)
     vn = np.linalg.norm(v)
-    degenerate = False
-    if vn < 1e-6:
-        degenerate = True
-        prograde = _unit(r) if rn > 0 else np.array([1.0, 0.0, 0.0])
-        h = np.cross(r, np.array([0.0, 0.0, 1.0]))
-        if np.linalg.norm(h) < 1e-9 * max(rn, 1e-300):
-            h = np.cross(r, np.array([1.0, 0.0, 0.0]))
-        # make the normal perpendicular to prograde (prograde is r-hat here)
-        normal = _unit(h)
-    else:
+    r_ok = rn > 0.0
+    if vn >= 1e-6:
         prograde = v / vn
         h = np.cross(r, v)
-        if np.linalg.norm(h) < 1e-9 * rn * vn:
-            degenerate = True
-            h = np.cross(r, np.array([0.0, 0.0, 1.0]))
-            if np.linalg.norm(h) < 1e-9 * max(rn, 1e-300):
-                h = np.cross(r, np.array([1.0, 0.0, 0.0]))
-        normal = _unit(h)
-    radial = np.cross(prograde, normal)
-    return np.vstack([prograde, normal, radial]), degenerate
+        if r_ok and np.linalg.norm(h) >= 1e-9 * rn * vn:
+            return np.vstack([prograde, _unit(h), np.cross(prograde, _unit(h))]), False
+        normal = _perpendicular(prograde)
+    elif r_ok:
+        prograde = r / rn
+        normal = _perpendicular(prograde)
+    else:
+        return np.eye(3), True
+    return np.vstack([prograde, normal, np.cross(prograde, normal)]), True
