@@ -101,3 +101,19 @@ def test_world_copy_drop_reparents_children():
     assert w.get(s).parent_id == m and len(w) == 3
     c2 = w.copy(drop=[m, p])
     assert c2.get(s).parent_id is None
+
+
+def test_edits_counts_invalidations_not_stepping():
+    from spacesim.core.simulation import Simulation
+
+    w = World()
+    w.add(Body("A", "planet", M_EARTH, 1.0), [0, 0, 0], [0, 0, 0])
+    w.add(Body("B", "satellite", 100.0, 1.0), [1.0e7, 0, 0], [0, 7000.0, 0])
+    assert w.edits >= 1
+    before = w.edits
+    w.invalidate()
+    assert w.edits == before + 1
+    sim = Simulation(w)
+    sim.advance(5.0)
+    sim.run_until(w.time + 50.0, 10**6)
+    assert w.edits == before + 1

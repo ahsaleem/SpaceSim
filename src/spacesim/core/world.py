@@ -17,6 +17,7 @@ class World:
         self.acc_cache: np.ndarray | None = None
         self._index: dict[int, int] = {}
         self._next_id = 0
+        self.edits: int = 0  # bumped by invalidate(): stepping alone never changes it
         self._arrays: dict[str, np.ndarray] = {}
 
     def __len__(self) -> int:
@@ -109,6 +110,7 @@ class World:
         """Drop cached arrays. Call after editing Body fields or pos/vel by hand."""
         self._arrays.clear()
         self.acc_cache = None
+        self.edits += 1
 
     def _cached(self, key: str, build) -> np.ndarray:
         if key not in self._arrays:

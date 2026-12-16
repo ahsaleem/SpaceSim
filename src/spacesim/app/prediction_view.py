@@ -42,6 +42,14 @@ def _craft(state: AppState) -> Body | None:
     return body
 
 
+def _has(world, body_id: int) -> bool:
+    try:
+        world.index_of(body_id)
+    except KeyError:
+        return False
+    return True
+
+
 def update_prediction(state: AppState, now: float, slice_s: float = PREDICTION_SLICE) -> None:
     """Start, restart, drop or advance the selected craft's prediction by one slice."""
     started = time.perf_counter()
@@ -52,12 +60,16 @@ def update_prediction(state: AppState, now: float, slice_s: float = PREDICTION_S
         _clear(state)
         return
     key = (
+        id(sim),
+        world.edits,
         body.id,
         tuple((m.time, m.prograde, m.normal, m.radial) for m in body.maneuvers),
         state.burn_draft,
     )
     p = state.prediction
     restart = p is None or key != state.prediction_key
+    if not restart and p.path.reference_id is not None and not _has(world, p.path.reference_id):
+        restart = True  # its reference body is gone
     if not restart:
         first = p.path.times[0] if p.path.times else None
         restart = (

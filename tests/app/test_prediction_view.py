@@ -16,6 +16,7 @@ from spacesim.app.state import AppState
 from spacesim.core.prediction import Marker, MarkerKind
 from spacesim.core.propulsion import Engine, Maneuver
 from spacesim.core.scenario import load_scenario
+from spacesim.core.units import M_EARTH, G
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import RenderOptions
 from spacesim.render.trails import Trails
@@ -219,3 +220,63 @@ def test_markers_empty_without_prediction(state):
     assert prediction_markers(state, 800, 600) == []
 
 
+
+
+def test_prediction_restarts_after_reset(state):
+    from spacesim.app import session
+
+    state.take_snapshot()
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    state.take_snapshot()
+    commands.select(state, iss(state).id)
+    update_prediction(state, 0.0)
+    first = state.prediction
+    session.reset_to_start(state)
+    commands.select(state, iss(state).id)
+    update_prediction(state, 0.0)
+    assert state.prediction is not first and state.prediction is not None
+
+
+def test_prediction_restarts_after_hand_edit(state):
+    craft = arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 0.0)
+    first = state.prediction
+    world(state).shift_family(craft.id, np.array([1000.0, 0.0, 0.0]), np.zeros(3))
+    update_prediction(state, 0.0)
+    assert state.prediction is not first and state.prediction is not None
+
+
+def test_primary_removed_while_nodes_pending(state):
+    craft = arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    update_prediction(state, 0.0)
+    old_ref = state.prediction.path.reference_id
+    world(state).remove(old_ref)
+    state.camera.target_id = None
+    assert prediction_markers(state, 800, 600) == []  # the old path has no reference now
+    update_prediction(state, 0.0)  # must not raise
+    p = state.prediction
+    assert p is None or p.path.reference_id != old_ref
+    assert craft.id in {b.id for b in world(state).bodies}
+
+
+def test_update_prediction_slice_with_1000_satellites(state):
+    from spacesim.core.bodies import Body
+
+    w = world(state)
+    earth = w.find("Earth")
+    rng = np.random.default_rng(1)
+    for k in range(1000):
+        r = rng.uniform(7.0e6, 4.0e7)
+        w.add(Body(f"S{k}", "satellite", 100.0, 1.0, parent_id=earth.id), [r, 0, 0],
+              [0, math.sqrt(G * M_EARTH / r), 0])
+    arm(state, [Maneuver(w.time + 600.0, prograde=50.0)])
+    slack = PREDICTION_SLICE + 0.005
+    started = time.perf_counter()
+    update_prediction(state, 0.0)
+    first = time.perf_counter() - started
+    started = time.perf_counter()
+    update_prediction(state, 0.0)
+    later = time.perf_counter() - started
+    print(f"construction call {first * 1e3:.2f} ms, later call {later * 1e3:.2f} ms")
+    assert state.prediction is not None
+    assert first < slack and later < slack
