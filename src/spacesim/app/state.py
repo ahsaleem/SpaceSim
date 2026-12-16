@@ -35,6 +35,7 @@ class AppState:
     seen_events: int = 0  # how many of simulation.events have been reported
     dirty: bool = False  # edited since the last open / save / new / reset
     pending: Pending | None = None  # action held by the Unsaved changes prompt
+    burn_draft: tuple[float, float, float] = (0.0, 0.0, 0.0)  # Burn now fields (m/s)
     snapshot: str = ""  # scenario TOML text at the last clean point; "Reset to start" restores it
 
     def take_snapshot(self) -> None:

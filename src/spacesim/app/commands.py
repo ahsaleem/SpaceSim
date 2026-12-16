@@ -9,10 +9,12 @@ import numpy as np
 
 from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.state import AppState
-from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind
 from spacesim.core.collisions import CollisionEvent
 from spacesim.core.events import Event
 from spacesim.core.kepler import OrbitalElements, elements_to_state, state_to_elements
+from spacesim.core.maneuvers import BurnEvent, NodeAt, apply_burn, node_time, schedule
+from spacesim.core.propulsion import Engine, Maneuver
 from spacesim.core.scenario import ScenarioError, load_scenario, save_scenario
 from spacesim.core.units import G
 from spacesim.core.world import World
@@ -334,3 +336,64 @@ def label_positions(
         for k, body_id in enumerate(ids)
         if keep[k]
     ]
+
+
+def _test_particle(state: AppState, body_id: int) -> Body:
+    body = _world(state).get(body_id)
+    if body.kind not in TEST_PARTICLE_KINDS:
+        raise ValueError(f"{body.name}: only satellites and asteroids can carry an engine")
+    return body
+
+
+def set_engine(state: AppState, body_id: int, isp: float, propellant: float) -> None:
+    """Give a test particle an engine, or change its Isp and propellant; changes nothing on error."""
+    body = _test_particle(state, body_id)
+    engine = Engine(float(isp), float(propellant))  # validates the numbers
+    if engine.propellant >= body.mass:
+        raise ValueError(f"engine: propellant must be less than the body's mass ({body.mass:.6g} kg)")
+    body.engine = engine
+    _world(state).invalidate()
+    state.mark_dirty()
+
+
+def remove_engine(state: AppState, body_id: int) -> None:
+    body = _test_particle(state, body_id)
+    body.engine = None
+    body.maneuvers.clear()
+    _world(state).invalidate()
+    state.mark_dirty()
+
+
+def burn_now(state: AppState, body_id: int, prograde: float, normal: float, radial: float) -> BurnEvent:
+    _test_particle(state, body_id)
+    world = _world(state)
+    event = apply_burn(world, body_id, prograde, normal, radial)
+    state.scenario.simulation.events.append(event)
+    world.invalidate()
+    state.mark_dirty()
+    return event
+
+
+def add_node(state: AppState, body_id: int, at: NodeAt, duration: float = 0.0) -> int:
+    body = _test_particle(state, body_id)
+    if body.engine is None:
+        raise ValueError(f"{body.name} has no engine")
+    time = node_time(_world(state), body_id, at, duration)
+    index = schedule(body, Maneuver(time))
+    state.mark_dirty()
+    return index
+
+
+def set_node_dv(
+    state: AppState, body_id: int, index: int, prograde: float, normal: float, radial: float
+) -> None:
+    body = _test_particle(state, body_id)
+    old = body.maneuvers[index]
+    body.maneuvers[index] = Maneuver(old.time, float(prograde), float(normal), float(radial))
+    state.mark_dirty()
+
+
+def remove_node(state: AppState, body_id: int, index: int) -> None:
+    body = _test_particle(state, body_id)
+    del body.maneuvers[index]
+    state.mark_dirty()

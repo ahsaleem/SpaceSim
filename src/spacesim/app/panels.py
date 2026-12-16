@@ -9,6 +9,7 @@ from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, session
 from spacesim.app.add_body import parse_day_length
+from spacesim.app.engine_panel import engine_section
 from spacesim.app.format import (
     format_distance,
     format_duration,
@@ -287,6 +288,7 @@ def inspector_panel(state: AppState) -> None:
     body = world.get(state.selected_id)
     _overview(state, body)
     _orbit_section(state, body)
+    engine_section(state, body)
     _appearance_section(state, body)
     imgui.separator()
     if imgui.button("Focus"):
