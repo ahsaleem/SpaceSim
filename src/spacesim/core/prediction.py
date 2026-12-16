@@ -21,6 +21,7 @@ from spacesim.core.units import DAY, G
 from spacesim.core.world import World
 
 MAX_PREDICTION_STEPS = 20_000
+PREDICTION_SAMPLES = 2_000  # target steps per horizon; eta still shortens steps in flybys
 HORIZON_PERIODS = 1.5
 OPEN_HORIZON = 30 * DAY
 
@@ -33,7 +34,7 @@ class MarkerKind(StrEnum):
     IMPACT = "impact"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)  # an ndarray field makes == ambiguous: compare by identity
 class Marker:
     kind: MarkerKind
     time: float
@@ -115,9 +116,10 @@ class Predictor:
         self.craft_id = craft_id
         start = max(craft.maneuvers[-1].time, now) if craft.maneuvers else now
         self._horizon = start + _period_term(world, craft_id)
-        max_dt = max(sim.max_dt, (self._horizon - now) / (MAX_PREDICTION_STEPS / 2))
+        self._base_max_dt = sim.max_dt
         self.sim = Simulation(
-            world, max_dt, sim.max_substeps, sim.softening, sim.eta, pause_before_burn=False
+            world, self._max_dt(now), sim.max_substeps, sim.softening, sim.eta,
+            pause_before_burn=False,
         )
         self.path = PredictedPath(craft_id, find_primary(world, craft_id))
         self._steps = 0
@@ -153,6 +155,14 @@ class Predictor:
                 break
             self._consume_events()
         return self.path.done
+
+    def _max_dt(self, now: float) -> float:
+        """The live max_dt, raised so the rest of the horizon takes about PREDICTION_SAMPLES steps.
+
+        Keeping the live value as a floor makes the prediction step exactly like the live sim
+        whenever its steps are already that long.
+        """
+        return max(self._base_max_dt, (self._horizon - now) / PREDICTION_SAMPLES)
 
     # -- per step --------------------------------------------------------------------------
 
@@ -232,6 +242,7 @@ class Predictor:
         )
         if craft_row is not None and not w.bodies[craft_row].maneuvers:
             self._horizon = ev.time + _period_term(w, self.craft_id)  # the last burn fired
+            self.sim.max_dt = self._max_dt(ev.time)
 
     # -- encounters ------------------------------------------------------------------------
 

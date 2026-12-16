@@ -8,6 +8,8 @@ from spacesim.core import prediction
 from spacesim.core.bodies import Body
 from spacesim.core.kepler import OrbitalElements, elements_to_state
 from spacesim.core.prediction import (
+    MAX_PREDICTION_STEPS,
+    Marker,
     MarkerKind,
     PredictedPath,
     Predictor,
@@ -43,10 +45,12 @@ def run_to_done(p: Predictor) -> PredictedPath:
 
 def test_prediction_matches_live_simulation():
     w, earth, craft = earth_and_craft(nodes=[Maneuver(600.0, prograde=100.0)])
-    # max_dt above horizon / (cap / 2) (~0.9 s) and below eta-limited steps: both step 5 s
+    # max_dt above horizon / PREDICTION_SAMPLES (~4.7 s) and below eta-limited steps (~46 s),
+    # before and after the burn: both sims step 5 s
     p = Predictor(Simulation(w, max_dt=5.0), craft)
     assert p.sim.max_dt == 5.0
     path = run_to_done(p)
+    assert p.sim.max_dt == 5.0
 
     live = Simulation(w.copy(), max_dt=5.0)
     live.run_until(600.0 + 1800.0, 10**6)
@@ -212,3 +216,40 @@ def test_prediction_ends_when_reference_vanishes():
     assert "Moon" not in [b.name for b in p.sim.world.bodies]
     assert path.times[-1] < p.sim.world.time
     assert not any(m.kind is MarkerKind.IMPACT for m in path.markers)
+
+
+R_GEO = 42_164e3
+
+
+def test_geo_prediction_finishes_in_few_steps():
+    w, _, craft = earth_and_craft(r=R_GEO)
+    path = run_to_done(Predictor(Simulation(w), craft))
+    assert path.done
+    assert len(path.times) - 1 <= 2_500  # steps; no burns, so one sample per step
+
+
+def test_hohmann_prediction_reaches_horizon():
+    mu = G * (M_EARTH + 1000.0)
+    a_t = (R0 + R_GEO) / 2
+    dv1 = math.sqrt(mu / R0) * (math.sqrt(R_GEO / a_t) - 1)
+    dv2 = math.sqrt(mu / R_GEO) * (1 - math.sqrt(R0 / a_t))
+    t2 = 600.0 + math.pi * math.sqrt(a_t**3 / mu)
+    w, _, craft = earth_and_craft(
+        nodes=[Maneuver(600.0, prograde=dv1), Maneuver(t2, prograde=dv2)]
+    )
+    w.get(craft).engine = Engine(450, 900)
+    path = run_to_done(Predictor(Simulation(w, max_dt=1.0), craft))
+
+    assert path.done and len(path.burns) == 2 and not path.burns[-1].cut_short
+    last = path.burns[-1]
+    a = (last.periapsis + last.apoapsis) / 2
+    horizon = last.time + 1.5 * 2 * math.pi * math.sqrt(a**3 / mu)
+    assert path.times[-1] >= 0.99 * horizon
+    assert len(path.times) < MAX_PREDICTION_STEPS
+
+
+def test_markers_compare_by_identity():
+    a = Marker(MarkerKind.NODE, 1.0, np.zeros(3))
+    b = Marker(MarkerKind.NODE, 1.0, np.zeros(3))
+    assert a != b and {a, b} - {b} == {a}
+    assert len({a, b, a}) == 2
