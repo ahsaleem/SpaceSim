@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spacesim"
+version = "0.3.0"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "tomli-w>=1.0"]
+
+[project.optional-dependencies]
+tle = ["skyfield>=1.46"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+spacesim-cli = "spacesim.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/spacesim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gl: needs an OpenGL context"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["legacy"]

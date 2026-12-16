@@ -13,3 +13,8 @@ ENV/
 .idea/
 *.swp
 *.swo 
+# Tooling
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

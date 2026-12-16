@@ -1,0 +1,66 @@
+"""Collisions: overlapping bodies merge (massive) or are destroyed (test particles)."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from spacesim.core.bodies import BodyKind
+from spacesim.core.world import World
+
+
+@dataclass(frozen=True)
+class CollisionEvent:
+    time: float
+    absorber_id: int
+    absorbed_id: int
+    absorber_name: str
+    absorbed_name: str
+
+
+def _overlapping_pairs(world: World) -> list[tuple[float, int, int]]:
+    """(distance, id_a, id_b) for each overlapping pair with at least one massive body."""
+    massive = world.massive
+    if not massive.any():
+        return []
+    source_rows = np.flatnonzero(massive)
+    d = world.pos[source_rows][None, :, :] - world.pos[:, None, :]
+    dist = np.linalg.norm(d, axis=2)  # (N, M)
+    radius = world.radius
+    touching = dist < radius[:, None] + radius[source_rows][None, :]
+    pairs: dict[frozenset[int], tuple[float, int, int]] = {}
+    for row, col in zip(*np.nonzero(touching), strict=True):
+        a, b = world.bodies[row].id, world.bodies[source_rows[col]].id
+        if a != b:
+            pairs.setdefault(frozenset((a, b)), (float(dist[row, col]), a, b))
+    return sorted(pairs.values())
+
+
+def resolve_collisions(world: World) -> list[CollisionEvent]:
+    events: list[CollisionEvent] = []
+    gone: set[int] = set()
+    for _, a_id, b_id in _overlapping_pairs(world):
+        if a_id in gone or b_id in gone:
+            continue
+        a, b = world.get(a_id), world.get(b_id)
+        if a.is_massive and (not b.is_massive or a.mass >= b.mass):
+            absorber, absorbed = a, b
+        else:
+            absorber, absorbed = b, a
+        if absorbed.is_massive:
+            i, j = world.index_of(absorber.id), world.index_of(absorbed.id)
+            m1, m2 = absorber.mass, absorbed.mass
+            total = m1 + m2
+            world.pos[i] = (m1 * world.pos[i] + m2 * world.pos[j]) / total
+            world.vel[i] = (m1 * world.vel[i] + m2 * world.vel[j]) / total
+            if absorber.kind is not BodyKind.BLACK_HOLE:
+                absorber.radius = (absorber.radius**3 + absorbed.radius**3) ** (1 / 3)
+            world.set_mass(absorber.id, total)
+        for child in world.children_of(absorbed.id):
+            if child.id != absorber.id:
+                child.parent_id = absorber.id  # moons of a swallowed planet now orbit the absorber
+        world.remove(absorbed.id)
+        gone.add(absorbed.id)
+        events.append(
+            CollisionEvent(world.time, absorber.id, absorbed.id, absorber.name, absorbed.name)
+        )
+    return events

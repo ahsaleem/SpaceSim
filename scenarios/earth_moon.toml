@@ -1,0 +1,59 @@
+name = "Earth & Moon"
+description = "Earth, the Moon, a few classic satellites, and a probe orbiting the Moon."
+max_dt = "10 s"
+
+[[body]]
+name = "Earth"
+kind = "planet"
+mass = "5.9722e24 kg"
+radius = "6371 km"
+texture = "earth_day.jpg"
+rotation_period = "86164 s"
+color = [0.3, 0.5, 1.0]
+
+[[body]]
+name = "Moon"
+kind = "moon"
+parent = "Earth"
+mass = "7.342e22 kg"
+radius = "1737.4 km"
+texture = "moon.jpg"
+color = [0.7, 0.7, 0.7]
+orbit = { a = "384400 km", e = 0.0549, i = 5.145 }
+
+[[body]]
+name = "ISS"
+kind = "satellite"
+parent = "Earth"
+mass = "4.2e5 kg"
+radius = "50 m"
+color = [1.0, 0.9, 0.3]
+orbit = { a = "6778 km", e = 0.0005, i = 51.6 }
+
+[[body]]
+name = "GPS-1"
+kind = "satellite"
+parent = "Earth"
+mass = "2000 kg"
+radius = "3 m"
+color = [0.4, 1.0, 0.5]
+orbit = { a = "26560 km", i = 55 }
+
+[[body]]
+name = "GEO-1"
+kind = "satellite"
+parent = "Earth"
+mass = "3000 kg"
+radius = "5 m"
+color = [1.0, 0.5, 0.3]
+orbit = { a = "42164 km" }
+
+# A satellite of a moon: its orbit is set relative to the Moon.
+[[body]]
+name = "Lunar Orbiter"
+kind = "satellite"
+parent = "Moon"
+mass = "1000 kg"
+radius = "2 m"
+color = [0.9, 0.4, 1.0]
+orbit = { a = "1900 km", i = 90 }
