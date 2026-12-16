@@ -1,5 +1,8 @@
 """World: body metadata plus structure-of-arrays state, addressed by stable ids."""
 
+from collections.abc import Iterable
+from dataclasses import replace
+
 import numpy as np
 
 from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
@@ -40,6 +43,33 @@ class World:
                 child.parent_id = body.parent_id
         self.invalidate()
         return body
+
+    def copy(self, drop: Iterable[int] = ()) -> "World":
+        """Deep copy keeping ids, _next_id and time; omit the `drop` ids in one pass.
+
+        Children of a dropped body are re-parented as remove() does.
+        """
+        dropped = set(drop)
+        out = World()
+        out.time = self.time
+        out._next_id = self._next_id
+        keep = [row for row, b in enumerate(self.bodies) if b.id not in dropped]
+        parents = {b.id: b.parent_id for b in self.bodies}
+        for row in keep:
+            b = self.bodies[row]
+            parent = b.parent_id
+            while parent in dropped:
+                parent = parents[parent]
+            out.bodies.append(replace(
+                b,
+                parent_id=parent,
+                engine=replace(b.engine) if b.engine is not None else None,
+                maneuvers=list(b.maneuvers),
+            ))
+        out.pos = self.pos[keep].copy()
+        out.vel = self.vel[keep].copy()
+        out._index = {b.id: i for i, b in enumerate(out.bodies)}
+        return out
 
     def index_of(self, body_id: int) -> int:
         return self._index[body_id]

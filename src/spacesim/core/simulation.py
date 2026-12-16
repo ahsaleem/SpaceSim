@@ -37,6 +37,7 @@ class Simulation:
         max_substeps: int = 500,
         softening: float = 0.0,
         eta: float = 0.05,
+        pause_before_burn: bool = False,
     ) -> None:
         if not max_dt > 0:
             raise ValueError(f"max_dt must be > 0, got {max_dt}")
@@ -49,6 +50,7 @@ class Simulation:
         self.eta = eta  # substep <= eta * encounter timescale: resolves close flybys
         self.time_warp: float = 1.0
         self.paused: bool = False
+        self.pause_before_burn: bool = pause_before_burn
         self.events: list[Event] = []
         self.warp_limited: bool = False
         self.effective_warp: float = 0.0

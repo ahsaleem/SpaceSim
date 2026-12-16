@@ -142,3 +142,94 @@ def test_start_paused_round_trips_and_rejects_non_booleans():
     assert not loads_scenario('name = "x"\n').simulation.paused
     with pytest.raises(ScenarioError, match="start_paused"):
         loads_scenario('name = "x"\nstart_paused = "yes"\n')
+
+
+_CRAFT = """
+name = "T"
+{head}
+[[body]]
+name = "Earth"
+kind = "planet"
+mass = "5.972e24 kg"
+radius = "6371 km"
+
+[[body]]
+name = "Craft"
+kind = "{kind}"
+mass = "1000 kg"
+radius = "2 m"
+parent = "Earth"
+orbit = {{ a = "7000 km", e = 0 }}
+{engine}
+{nodes}
+"""
+_ENGINE = 'engine = { isp = "320 s", propellant = "500 kg" }'
+_NODE = """[[body.maneuver]]
+time = "2 h"
+prograde = "100 m/s"
+"""
+
+
+def _craft(head="", kind="satellite", engine=_ENGINE, nodes=_NODE):
+    return _CRAFT.format(head=head, kind=kind, engine=engine, nodes=nodes)
+
+
+def _scn(text):
+    from spacesim.core.scenario import Scenario  # noqa: F401
+    return loads_scenario(text)
+
+
+def test_engine_and_maneuvers_round_trip():
+    sc = _scn(_craft())
+    b = sc.simulation.world.find("Craft")
+    assert b.engine.isp == 320.0 and b.engine.propellant == 500.0
+    assert [(m.time, m.prograde, m.normal, m.radial) for m in b.maneuvers] == [(7200.0, 100.0, 0.0, 0.0)]
+    b2 = loads_scenario(dumps_scenario(sc)).simulation.world.find("Craft")
+    assert (b2.engine.isp, b2.engine.propellant) == (320.0, 500.0)
+    assert b2.maneuvers == b.maneuvers
+
+
+def test_maneuver_time_as_date_needs_epoch():
+    node = '[[body.maneuver]]\ntime = "2000-01-01T01:00:00Z"\nprograde = 1\n'
+    sc = _scn(_craft(head='epoch = "2000-01-01T00:00:00Z"', nodes=node))
+    assert sc.simulation.world.find("Craft").maneuvers[0].time == 3600.0
+    with pytest.raises(ScenarioError, match="epoch"):
+        _scn(_craft(nodes=node))
+
+
+def test_past_nodes_dropped_with_notice():
+    node = '[[body.maneuver]]\ntime = "1 h"\nprograde = 1\n'
+    sc = _scn(_craft(head="time = 7200", nodes=node))
+    assert sc.simulation.world.find("Craft").maneuvers == []
+    assert any("already in the past" in e.text for e in sc.simulation.events)
+    assert len(sc.simulation.events) == 1
+
+
+def test_engine_on_planet_is_scenario_error():
+    with pytest.raises(ScenarioError, match="Craft"):
+        _scn(_craft(kind="planet", nodes=""))
+
+
+def test_maneuver_without_engine_is_scenario_error():
+    with pytest.raises(ScenarioError, match="Craft.*engine"):
+        _scn(_craft(engine=""))
+
+
+def test_bad_isp_is_scenario_error():
+    with pytest.raises(ScenarioError, match="Craft"):
+        _scn(_craft(engine='engine = { isp = "fast", propellant = "500 kg" }'))
+
+
+def test_unknown_engine_key_is_scenario_error():
+    with pytest.raises(ScenarioError, match="Craft"):
+        _scn(_craft(engine='engine = { isp = "320 s", propellant = "500 kg", thrust = 1 }'))
+
+
+def test_pause_before_burn_round_trip():
+    sc = _scn(_craft(head="pause_before_burn = true"))
+    assert sc.simulation.pause_before_burn is True
+    text = dumps_scenario(sc)
+    assert loads_scenario(text).simulation.pause_before_burn is True
+    off = dumps_scenario(_scn(_craft()))
+    assert "pause_before_burn" not in off
+    assert loads_scenario(off).simulation.pause_before_burn is False

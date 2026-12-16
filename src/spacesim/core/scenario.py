@@ -10,17 +10,22 @@ import numpy as np
 import tomli_w
 
 from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.events import Notice
 from spacesim.core.kepler import OrbitalElements, elements_to_state, mean_to_true
+from spacesim.core.maneuvers import schedule
+from spacesim.core.propulsion import Engine, Maneuver
 from spacesim.core.simulation import Simulation
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
 _TOP_KEYS = {"name", "description", "time", "max_dt", "max_substeps", "barycentric", "body",
-             "epoch", "frame", "start_paused"}
+             "epoch", "frame", "start_paused", "pause_before_burn"}
 _BODY_KEYS = {
     "name", "kind", "mass", "radius", "parent", "color", "texture", "rotation_period",
-    "orbit", "state", "emits_light",
+    "orbit", "state", "emits_light", "engine", "maneuver",
 }
+_ENGINE_KEYS = {"isp", "propellant"}
+_MANEUVER_KEYS = {"time", "prograde", "normal", "radial"}
 _ORBIT_KEYS = {"a", "e", "i", "raan", "argp", "nu", "M"}
 
 
@@ -69,7 +74,49 @@ def _parse_epoch(value: Any) -> datetime:
     return epoch.astimezone(UTC)
 
 
-def _make_body(raw: dict) -> Body:
+def _maneuver_time(value: Any, epoch: datetime | None) -> float:
+    if isinstance(value, datetime) or (
+        isinstance(value, str) and value[:4].isdigit() and "-" in value[:8]
+    ):
+        if epoch is None:
+            raise ValueError("a manoeuvre time given as a date needs 'epoch' to be set")
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError:
+                raise ValueError(f"manoeuvre time is not an ISO-8601 time: '{value}'") from None
+        if value.tzinfo is None:
+            raise ValueError("a manoeuvre time given as a date needs a timezone")
+        return (value.astimezone(UTC) - epoch).total_seconds()
+    return parse_quantity(value, "s")
+
+
+def _make_engine(raw: Any) -> Engine:
+    if not isinstance(raw, dict):
+        raise TypeError("'engine' must be a table with 'isp' and 'propellant'")
+    _check_keys(raw, _ENGINE_KEYS, "engine: ")
+    return Engine(
+        parse_quantity(_required(raw, "isp"), "s"),
+        parse_quantity(_required(raw, "propellant"), "kg"),
+    )
+
+
+def _make_maneuvers(raw: Any, epoch: datetime | None) -> list[Maneuver]:
+    if not isinstance(raw, list) or not all(isinstance(n, dict) for n in raw):
+        raise ValueError("'maneuver' must be a list of [[body.maneuver]] tables")
+    out = []
+    for node in raw:
+        _check_keys(node, _MANEUVER_KEYS, "maneuver: ")
+        out.append(Maneuver(
+            _maneuver_time(_required(node, "time"), epoch),
+            parse_quantity(node.get("prograde", 0.0), "m/s"),
+            parse_quantity(node.get("normal", 0.0), "m/s"),
+            parse_quantity(node.get("radial", 0.0), "m/s"),
+        ))
+    return out
+
+
+def _make_body(raw: dict, epoch: datetime | None = None) -> Body:
     kind_name = _required(raw, "kind")
     try:
         kind = BodyKind(kind_name)
@@ -87,7 +134,11 @@ def _make_body(raw: dict) -> Body:
     emits_light = raw.get("emits_light", False)
     if not isinstance(emits_light, bool):
         raise ScenarioError("'emits_light' must be true or false")
-    return Body(
+    engine = _make_engine(raw["engine"]) if "engine" in raw else None
+    maneuvers = _make_maneuvers(raw["maneuver"], epoch) if "maneuver" in raw else []
+    if maneuvers and engine is None:
+        raise ValueError("manoeuvre nodes need an engine")
+    body = Body(
         name=raw["name"],
         kind=kind,
         mass=mass,
@@ -96,7 +147,11 @@ def _make_body(raw: dict) -> Body:
         texture=raw.get("texture"),
         rotation_period=parse_quantity(raw.get("rotation_period", 0.0), "s"),
         emits_light=emits_light,
+        engine=engine,
     )
+    for m in maneuvers:
+        schedule(body, m)
+    return body
 
 
 def _orbit_state(orbit: dict, mu: float) -> tuple[np.ndarray, np.ndarray]:
@@ -166,6 +221,9 @@ def loads_scenario(text: str) -> Scenario:
     start_paused = data.get("start_paused", False)
     if not isinstance(start_paused, bool):
         raise ScenarioError("'start_paused' must be true or false")
+    pause_before_burn = data.get("pause_before_burn", False)
+    if not isinstance(pause_before_burn, bool):
+        raise ScenarioError("'pause_before_burn' must be true or false")
     entries = data.get("body", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise ScenarioError("'body' must be a list of [[body]] tables")
@@ -186,7 +244,7 @@ def loads_scenario(text: str) -> Scenario:
     for name in _resolution_order(raws):
         raw = raws[name]
         try:
-            body = _make_body(raw)
+            body = _make_body(raw, epoch)
             parent_name = raw.get("parent")
             if parent_name is None:
                 if "orbit" in raw:
@@ -220,10 +278,18 @@ def loads_scenario(text: str) -> Scenario:
             world,
             max_dt=parse_quantity(data.get("max_dt", 10.0), "s"),
             max_substeps=int(data.get("max_substeps", 500)),
+            pause_before_burn=pause_before_burn,
         )
     except (ValueError, TypeError) as exc:
         raise ScenarioError(str(exc)) from None
     sim.paused = start_paused
+    for body in world.bodies:
+        past = sum(1 for m in body.maneuvers if m.time < world.time)
+        if past:
+            body.maneuvers = [m for m in body.maneuvers if m.time >= world.time]
+            sim.events.append(Notice(
+                world.time, f"{body.name}: dropped {past} manoeuvre node(s) already in the past"
+            ))
     return Scenario(data["name"], data.get("description", ""), sim, epoch, frame, start_paused)
 
 
@@ -255,6 +321,14 @@ def dumps_scenario(scenario: Scenario) -> str:
             entry["rotation_period"] = b.rotation_period
         if b.emits_light:
             entry["emits_light"] = True
+        if b.engine is not None:
+            entry["engine"] = {"isp": float(b.engine.isp), "propellant": float(b.engine.propellant)}
+        if b.maneuvers:
+            entry["maneuver"] = [
+                {"time": float(m.time), "prograde": float(m.prograde),
+                 "normal": float(m.normal), "radial": float(m.radial)}
+                for m in b.maneuvers
+            ]
         entry["state"] = {"pos": pos.tolist(), "vel": vel.tolist()}
         bodies.append(entry)
     doc: dict[str, Any] = {
@@ -267,6 +341,8 @@ def dumps_scenario(scenario: Scenario) -> str:
         doc["frame"] = "ecliptic"
     if scenario.start_paused:
         doc["start_paused"] = True
+    if sim.pause_before_burn:
+        doc["pause_before_burn"] = True
     doc |= {
         "time": world.time,
         "max_dt": sim.max_dt,
