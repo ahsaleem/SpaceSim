@@ -10,7 +10,7 @@ as you like: a satellite of a moon of a planet of a star.
 
 ```bash
 python -m venv .venv
-.venv\Scriptsctivate          # Windows  (macOS/Linux: source .venv/bin/activate)
+.venv\Scripts\activate          # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -e ".[dev]"
 spacesim                        # opens scenarios/earth_moon.toml
 ```
