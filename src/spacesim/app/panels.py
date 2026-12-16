@@ -9,6 +9,7 @@ from imgui_bundle import hello_imgui, imgui
 from spacesim.app import commands, dialogs
 from spacesim.app.format import format_distance, format_duration
 from spacesim.app.state import AppState
+from spacesim.app.widgets import ERROR_COLOR
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.hierarchy import find_primary, osculating_elements
 from spacesim.core.kepler import OrbitalElements
@@ -16,7 +17,6 @@ from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
-ERROR_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
 
 # (label, default unit) of the orbital element fields, in OrbitalElements.from_a order
 ELEMENT_FIELDS = (

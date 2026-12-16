@@ -1,0 +1,86 @@
+import math
+
+import pytest
+
+from spacesim.app.orbit_draft import OrbitDraft
+from spacesim.app.orbit_preview import (
+    Handle,
+    PreviewView,
+    apoapsis_px,
+    body_px,
+    drag,
+    focus_px,
+    hit_handle,
+    parent_radius_px,
+    periapsis_px,
+)
+
+
+@pytest.fixture
+def ellipse_draft(sun_earth_moon_iss):
+    w = sun_earth_moon_iss
+    draft = OrbitDraft.for_parent(w, w.find("Earth").id, 1000.0)
+    draft.a = 2e7
+    draft.e = 0.5
+    draft.nu = 1.0
+    return draft
+
+
+@pytest.fixture
+def view():
+    return PreviewView(300, 220)
+
+
+def test_periapsis_left_apoapsis_right_of_focus(ellipse_draft, view):
+    fx, _ = focus_px(ellipse_draft, view)
+    assert periapsis_px(ellipse_draft, view)[0] < fx < apoapsis_px(ellipse_draft, view)[0]
+
+
+def test_span_fits_ninety_percent(ellipse_draft, view):
+    span = apoapsis_px(ellipse_draft, view)[0] - periapsis_px(ellipse_draft, view)[0]
+    assert span == pytest.approx(0.9 * 300)
+
+
+def test_hit_handles(ellipse_draft, view):
+    assert hit_handle(ellipse_draft, view, *apoapsis_px(ellipse_draft, view)) is Handle.APOAPSIS
+    assert hit_handle(ellipse_draft, view, *periapsis_px(ellipse_draft, view)) is Handle.PERIAPSIS
+    assert hit_handle(ellipse_draft, view, *body_px(ellipse_draft, view)) is Handle.BODY
+    assert hit_handle(ellipse_draft, view, 1, 1) is Handle.NONE
+
+
+def test_drag_apoapsis_outward_keeps_periapsis(ellipse_draft, view):
+    rp = ellipse_draft.elements().periapsis
+    ax, ay = apoapsis_px(ellipse_draft, view)
+    drag(ellipse_draft, view, Handle.APOAPSIS, ax + 20, ay)
+    assert ellipse_draft.elements().periapsis == pytest.approx(rp)
+    assert ellipse_draft.elements().apoapsis > rp * 3
+
+
+def test_drag_periapsis_keeps_apoapsis(ellipse_draft, view):
+    ra = ellipse_draft.apoapsis
+    px, py = periapsis_px(ellipse_draft, view)
+    drag(ellipse_draft, view, Handle.PERIAPSIS, px + 10, py)
+    assert ellipse_draft.apoapsis == pytest.approx(ra)
+    assert ellipse_draft.periapsis < 1e7
+
+
+def test_drag_body_sets_true_anomaly(ellipse_draft, view):
+    fx, fy = focus_px(ellipse_draft, view)
+    drag(ellipse_draft, view, Handle.BODY, fx, fy - 50)  # straight above the focus
+    assert ellipse_draft.nu == pytest.approx(3 * math.pi / 2)
+    drag(ellipse_draft, view, Handle.BODY, fx + 50, fy)  # apoapsis side
+    assert ellipse_draft.nu == pytest.approx(math.pi)
+
+
+def test_click_empty_canvas_sets_eccentricity_within_limits(ellipse_draft, view):
+    fx, fy = focus_px(ellipse_draft, view)
+    drag(ellipse_draft, view, Handle.NONE, fx + 30, fy)
+    assert ellipse_draft.e == pytest.approx(30 / 150)
+    drag(ellipse_draft, view, Handle.NONE, fx + 5000, fy)
+    assert ellipse_draft.e == pytest.approx(ellipse_draft.max_e())
+    assert ellipse_draft.periapsis >= ellipse_draft.parent_radius
+
+
+def test_tiny_parent_still_drawn_at_least_3px(ellipse_draft, view):
+    ellipse_draft.parent_radius = 1.0
+    assert parent_radius_px(ellipse_draft, view) == 3.0
