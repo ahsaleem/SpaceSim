@@ -94,3 +94,13 @@ def test_radial_motion_is_finite(v):  # review I4
 def test_near_parabolic_conic_points_do_not_raise():  # review minor, Review Focus 2
     el = OrbitalElements(p=1.4e7, e=1 - 5e-13, i=0.0, raan=0.0, argp=0.0, nu=0.0)
     assert np.isfinite(conic_points(el, 16)).all()
+
+
+def test_closed_conic_passes_through_the_current_position():  # final review I2
+    r = np.array([1.496e11, 0.0, 0.0])
+    v = np.array([0.0, 29780.0, 100.0])
+    mu = 1.327e20
+    el = state_to_elements(mu, r + [1e9, 2e9, 0], v)
+    pts = conic_points(el, 256)
+    start = r + [1e9, 2e9, 0]
+    assert np.linalg.norm(pts - start, axis=1).min() < 1.0  # metres, not thousands of km

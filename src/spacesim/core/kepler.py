@@ -157,7 +157,10 @@ def state_to_elements(mu: float, r, v) -> OrbitalElements:
 
 
 def conic_points(el: OrbitalElements, n: int = 256, max_radius: float | None = None) -> np.ndarray:
-    """(n, 3) points along the orbit, relative to the focus. All zeros for radial motion."""
+    """(n, 3) points along the orbit, relative to the focus. All zeros for radial motion.
+
+    Closed orbits start at the current true anomaly, so the first vertex is the body itself.
+    """
     if el.p <= 0.0:
         return np.zeros((n, 3))
     if el.is_open:
@@ -167,7 +170,7 @@ def conic_points(el: OrbitalElements, n: int = 256, max_radius: float | None = N
         nu_max = min(nu_asymptote, nu_radius)
         nu = np.linspace(-nu_max, nu_max, n)
     else:
-        nu = np.linspace(0.0, TWO_PI, n, endpoint=False)
+        nu = el.nu + np.linspace(0.0, TWO_PI, n, endpoint=False)  # first vertex = the body
     r = el.p / (1 + el.e * np.cos(nu))
     pts_pf = np.stack([r * np.cos(nu), r * np.sin(nu), np.zeros_like(nu)], axis=1)
     return pts_pf @ _perifocal_to_inertial(el).T

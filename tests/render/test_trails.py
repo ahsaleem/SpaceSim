@@ -65,3 +65,18 @@ def test_interval_cached_until_parent_changes():
     t.record(w)
     assert t.interval(iss.id) != first  # recomputed
     assert len(t.points(iss.id)) == 1  # the ring restarted for the new parent
+
+
+def test_orbit_polyline_passes_through_every_planet():  # final review I2
+    from spacesim.core.hierarchy import osculating_elements
+    from spacesim.core.kepler import conic_points
+
+    w = load_scenario("scenarios/solar_system.toml").simulation.world
+    for body in w.bodies:
+        osc = osculating_elements(w, body.id)
+        if osc is None:
+            continue
+        primary_id, el = osc
+        pts = conic_points(el, 256) + w.pos[w.index_of(primary_id)]
+        gap = np.linalg.norm(pts - w.pos[w.index_of(body.id)], axis=1).min()
+        assert gap < 0.01 * body.radius, body.name
