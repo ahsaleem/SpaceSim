@@ -115,6 +115,26 @@ def default_orbit(world: World, parent_id: int, kind: BodyKind) -> OrbitalElemen
     return OrbitalElements.from_a(a, 0.0)
 
 
+_DISPLAY_UNITS = {
+    BodyKind.PLANET: ("Earth masses", "Earth radii"),
+    BodyKind.MOON: ("Moon masses", "km"),
+    BodyKind.SATELLITE: ("kg", "m"),
+    BodyKind.ASTEROID: ("kg", "km"),
+    BodyKind.STAR: ("Sun masses", "Sun radii"),
+    BodyKind.BLACK_HOLE: ("Sun masses", "km"),
+}
+
+
+def display_units(kind: BodyKind) -> tuple[str, str]:
+    """(mass unit, radius unit) keys of MASS_UNITS / RADIUS_UNITS shown first for `kind`."""
+    return _DISPLAY_UNITS[kind]
+
+
+def parse_vector(texts: list[str], default_unit: str) -> np.ndarray:
+    """SI vector from three strings, each a number in `default_unit` or with its own unit."""
+    return np.array([parse_quantity(t, default_unit) for t in texts])
+
+
 def parse_amount(text: str, units: dict[str, float], unit: str, si_unit: str) -> float:
     """SI value of `text`: a bare number is read in `unit` (a key of `units`), else a quantity
     with its own unit ("5 km"). Raises ValueError."""

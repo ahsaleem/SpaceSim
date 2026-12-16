@@ -12,13 +12,14 @@ from spacesim.app.add_body import (
     MASS_UNITS,
     RADIUS_UNITS,
     AddBodyDraft,
+    display_units,
     parse_amount,
+    parse_vector,
 )
 from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor
 from spacesim.core.bodies import BodyKind
-from spacesim.core.units import parse_quantity
 from spacesim.paths import TEXTURE_DIR
 from spacesim.render.renderer import Ghost
 
@@ -44,8 +45,7 @@ def _fmt(value: float) -> str:
 
 def _init_fields(draft: AddBodyDraft) -> None:
     f = _dlg
-    f["mass_unit"] = "Earth masses" if draft.mass >= 1e22 else "kg"
-    f["radius_unit"] = "km" if draft.radius >= 1e3 else "m"
+    f["mass_unit"], f["radius_unit"] = display_units(draft.kind)
     _refresh_text(draft)
     f["pos"] = [_fmt(x / 1e3) for x in draft.free_pos]
     f["vel"] = [_fmt(x / 1e3) for x in draft.free_vel]
@@ -65,8 +65,10 @@ def _texture_files() -> list[str]:
     return sorted(p.name for p in TEXTURE_DIR.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
 
 
-def _amount_field(label: str, text_key: str, unit_key: str, units: dict, si: str) -> float | None:
-    """A typed number plus unit combo; returns the new SI value when it parsed and changed."""
+def _amount_field(
+    label: str, text_key: str, unit_key: str, units: dict, si: str
+) -> tuple[float | None, bool]:
+    """A typed number plus unit combo; returns (new SI value if it parsed, unit switched)."""
     result = None
     imgui.set_next_item_width(140)
     changed, _dlg[text_key] = imgui.input_text(f"##{label}", _dlg[text_key])
@@ -82,8 +84,8 @@ def _amount_field(label: str, text_key: str, unit_key: str, units: dict, si: str
     chosen, row = imgui.combo(f"{label}##unit", names.index(_dlg[unit_key]), names)
     if chosen:
         _dlg[unit_key] = names[row]
-        return -1.0  # unit switch: caller refreshes the text from the SI value
-    return result
+        return None, True  # caller refreshes the text from the SI value
+    return result, False
 
 
 def _kind_section(state: AppState, draft: AddBodyDraft) -> None:
@@ -95,16 +97,16 @@ def _kind_section(state: AppState, draft: AddBodyDraft) -> None:
 
     imgui.text("Mass")
     imgui.same_line(90)
-    got = _amount_field("Mass", "mass_text", "mass_unit", MASS_UNITS, "kg")
-    if got == -1.0:
+    got, switched = _amount_field("Mass", "mass_text", "mass_unit", MASS_UNITS, "kg")
+    if switched:
         _refresh_text(draft)
     elif got is not None:
         draft.mass = got
         draft.refresh_orbit(state)
     imgui.text("Radius")
     imgui.same_line(90)
-    got = _amount_field("Radius", "radius_text", "radius_unit", RADIUS_UNITS, "m")
-    if got == -1.0:
+    got, switched = _amount_field("Radius", "radius_text", "radius_unit", RADIUS_UNITS, "m")
+    if switched:
         _refresh_text(draft)
     elif got is not None:
         draft.radius = got
@@ -127,7 +129,7 @@ def _parent_section(state: AppState, draft: AddBodyDraft) -> None:
 
 def _free_section(draft: AddBodyDraft) -> None:
     imgui.text_disabled("Offset from the camera target (or the origin with no target).")
-    for label, key in (("Position (km, AU ok)", "pos"), ("Velocity (km/s)", "vel")):
+    for label, key in (("Position (km, AU ok)", "pos"), ("Velocity (km/s, m/s ok)", "vel")):
         imgui.text(label)
         for axis in range(3):
             imgui.set_next_item_width(110)
@@ -135,8 +137,8 @@ def _free_section(draft: AddBodyDraft) -> None:
                 imgui.same_line()
             _, _dlg[key][axis] = imgui.input_text(f"##{key}{axis}", _dlg[key][axis])
     try:
-        draft.free_pos[:] = [parse_quantity(t, "km") for t in _dlg["pos"]]
-        draft.free_vel[:] = [float(t) * 1e3 for t in _dlg["vel"]]
+        draft.free_pos[:] = parse_vector(_dlg["pos"], "km")
+        draft.free_vel[:] = parse_vector(_dlg["vel"], "km/s")
         _dlg["free_error"] = ""
     except ValueError as err:
         _dlg["free_error"] = f"Position/velocity: {err}"

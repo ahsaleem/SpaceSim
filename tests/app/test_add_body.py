@@ -170,3 +170,26 @@ def test_add_marks_dirty_and_selects_without_moving_camera(s):
     bid = commands.add_body_free(s, Body("Rock", "asteroid", 1e15, 5e3), [1e7, 0, 0], [0, 0, 0])
     assert s.dirty and s.selected_id == bid
     assert (s.camera.target_id, s.camera.distance) == cam
+
+
+def test_display_units_per_kind():
+    from spacesim.app.add_body import display_units
+
+    assert display_units(BodyKind.STAR) == ("Sun masses", "Sun radii")
+    assert display_units(BodyKind.SATELLITE) == ("kg", "m")
+    assert display_units(BodyKind.PLANET) == ("Earth masses", "Earth radii")
+    assert display_units(BodyKind.MOON) == ("Moon masses", "km")
+    assert display_units(BodyKind.BLACK_HOLE)[0] == "Sun masses"
+
+
+def test_parse_amount_negative_one_is_a_value():
+    assert parse_amount("-1", MASS_UNITS, "kg", "kg") == -1.0
+
+
+def test_free_vector_parses_units():
+    from spacesim.app.add_body import parse_vector
+
+    assert list(parse_vector(["1 AU", "2", "3 km"], "km")) == [AU, 2e3, 3e3]
+    assert list(parse_vector(["5 km/s", "0", "100 m/s"], "km/s")) == [5e3, 0, 100]
+    with pytest.raises(ValueError):
+        parse_vector(["x", "0", "0"], "km")

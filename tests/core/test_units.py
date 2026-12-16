@@ -26,3 +26,11 @@ def test_unknown_unit_raises():
 def test_dimension_mismatch_raises():
     with pytest.raises(ValueError, match="expected length"):
         parse_quantity("5 kg", "m")
+
+
+def test_velocity_units():
+    assert parse_quantity("5 km/s", "km/s") == 5000.0
+    assert parse_quantity(2, "km/s") == 2000.0
+    assert parse_quantity("7 m/s", "km/s") == 7.0
+    with pytest.raises(ValueError):
+        parse_quantity("5 km", "km/s")

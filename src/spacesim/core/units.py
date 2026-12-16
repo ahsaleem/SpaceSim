@@ -38,6 +38,8 @@ _UNITS: dict[str, tuple[str, float]] = {
     "yr": ("time", YEAR),
     "year": ("time", YEAR),
     "years": ("time", YEAR),
+    "m/s": ("velocity", 1.0),
+    "km/s": ("velocity", KM),
     "deg": ("angle", DEG),
     "rad": ("angle", 1.0),
 }
