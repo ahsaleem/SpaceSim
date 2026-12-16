@@ -12,6 +12,7 @@ from spacesim.core.scenario import Scenario, load_scenario
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import Renderer, RenderOptions
+from spacesim.render.trails import Trails
 
 DEFAULT_SCENARIO = "scenarios/earth_moon.toml"
 
@@ -65,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     sim.time_warp = DEFAULT_TIME_WARP
     camera = _default_camera(sim.world)
     options = RenderOptions()
+    trails = Trails()  # Task 6 moves this into AppState
     gl: dict = {}
     frame = {"n": 0}
 
@@ -76,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         w, h = int(avail.x), int(avail.y)
         if w < 1 or h < 1:
             return
-        tex = gl["renderer"].render(sim.world, camera, w, h, options, None)
+        tex = gl["renderer"].render(sim.world, camera, w, h, options, None, trails)
         imgui.image(imgui.ImTextureRef(tex.glo), (w, h), uv0=(0, 1), uv1=(1, 0))
 
     def panel_gui(name: str) -> None:
@@ -84,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def per_frame() -> None:
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
+        trails.record(sim.world)
         frame["n"] += 1
         if args.frames is not None and frame["n"] >= args.frames:
             hello_imgui.get_runner_params().app_shall_exit = True

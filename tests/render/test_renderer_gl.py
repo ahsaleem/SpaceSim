@@ -66,3 +66,28 @@ def test_render_restores_previous_framebuffer_and_viewport(ctx):
     Renderer(ctx).render(w, OrbitCamera(target_id=0), 32, 32, RenderOptions(), None)
     assert ctx.fbo is screen
     assert ctx.viewport == (1, 2, 5, 6)
+
+
+def test_orbit_lines_and_trails_draw_without_new_buffers(ctx):
+    from spacesim.core.scenario import load_scenario
+    from spacesim.render.camera import OrbitCamera
+    from spacesim.render.renderer import Renderer, RenderOptions
+    from spacesim.render.trails import Trails
+
+    sim = load_scenario("scenarios/earth_moon.toml").simulation
+    sim.time_warp = 1000.0
+    w = sim.world
+    trails = Trails()
+    for _ in range(50):
+        sim.advance(0.016)
+        trails.record(w)
+    cam = OrbitCamera(target_id=w.find("Earth").id, distance=2e7)
+    r = Renderer(ctx)
+    bare = RenderOptions(show_orbits=False, show_trails=False)
+    off = np.frombuffer(r.render(w, cam, 128, 128, bare, None, trails).read(), np.uint8).copy()
+    vbo = r._line_vbo
+    on = np.frombuffer(
+        r.render(w, cam, 128, 128, RenderOptions(), w.find("ISS").id, trails).read(), np.uint8
+    )
+    assert r._line_vbo is vbo  # no per-frame allocation
+    assert (on != off).any()  # lines changed the image

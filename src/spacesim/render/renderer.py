@@ -10,10 +10,13 @@ import moderngl
 import numpy as np
 
 from spacesim.core.bodies import BodyKind
+from spacesim.core.hierarchy import osculating_elements
+from spacesim.core.kepler import conic_points
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
 from spacesim.render.textures import TextureCache
+from spacesim.render.trails import Trails
 
 FAR = 1e16  # must match the camera's far plane
 FCOEF = 2.0 / math.log2(FAR + 1.0)
@@ -23,6 +26,12 @@ STAR_GLOW_SCALE = 4.0
 BLACK_HOLE_RING_SCALE = 3.0
 BLACK_HOLE_RING_COLOR = (1.0, 0.55, 0.15)
 CLEAR_COLOR = (0.0, 0.0, 0.0, 1.0)
+ORBIT_POINTS = 256
+ORBIT_ALPHA = 0.5
+SELECTED_ORBIT_COLOR = (0.0, 1.0, 1.0, 1.0)
+TRAIL_MAX_ALPHA = 0.8
+LINE_VERTEX_BYTES = 7 * 4  # position (3f) + RGBA (4f)
+LINE_INITIAL_VERTICES = 65536
 
 _MODE_LIT, _MODE_EMISSIVE, _MODE_BLACK_HOLE = 0, 1, 2
 _GLOW_STAR, _GLOW_RING = 0, 1
@@ -85,6 +94,15 @@ class Renderer:
         self._set(self._body_prog, "u_ambient", AMBIENT)
         self._set(self._glow_prog, "u_fcoef", FCOEF)
 
+        self._line_prog = ctx.program(
+            vertex_shader=_shader("line.vert"), fragment_shader=_shader("line.frag")
+        )
+        self._set(self._line_prog, "u_fcoef", FCOEF)
+        self._line_capacity = 0
+        self._line_vbo: moderngl.Buffer | None = None
+        self._line_vao: moderngl.VertexArray | None = None
+        self._grow_lines(LINE_INITIAL_VERTICES)
+
         self._size: tuple[int, int] | None = None
         self._color: moderngl.Texture | None = None
         self._depth: moderngl.Renderbuffer | None = None
@@ -94,6 +112,17 @@ class Renderer:
     def _set(prog: moderngl.Program, name: str, value) -> None:
         if name in prog:  # the GLSL compiler drops unused uniforms
             prog[name].value = value
+
+    def _grow_lines(self, vertices: int) -> None:
+        """(Re)allocate the shared dynamic line buffer. Only called when it is too small."""
+        for obj in (self._line_vao, self._line_vbo):
+            if obj is not None:
+                obj.release()
+        self._line_capacity = vertices
+        self._line_vbo = self.ctx.buffer(reserve=vertices * LINE_VERTEX_BYTES, dynamic=True)
+        self._line_vao = self.ctx.vertex_array(
+            self._line_prog, [(self._line_vbo, "3f 4f", "in_pos", "in_color")]
+        )
 
     def _ensure_target(self, w: int, h: int) -> None:
         if self._size == (w, h):
@@ -117,6 +146,7 @@ class Renderer:
         h: int,
         options: RenderOptions,
         selected_id: int | None,
+        trails: Trails | None = None,
     ) -> moderngl.Texture | None:
         if w < 1 or h < 1:
             return None
@@ -129,7 +159,7 @@ class Renderer:
             self._fbo.depth_mask = True
             self._fbo.clear(*CLEAR_COLOR, depth=1.0)
             if len(world):
-                self._draw_world(world, camera, w, h, options, selected_id)
+                self._draw_world(world, camera, w, h, options, selected_id, trails)
             self.ctx.blend_func = moderngl.DEFAULT_BLENDING
         return self._color
 
@@ -141,6 +171,7 @@ class Renderer:
         h: int,
         options: RenderOptions,
         selected_id: int | None,
+        trails: Trails | None,
     ) -> None:
         origin = np.zeros(3)
         if camera.target_id is not None:
@@ -199,8 +230,76 @@ class Renderer:
             self._set(prog, "u_selected", body.id == selected_id)
             self._sphere.render(moderngl.TRIANGLES)
 
+        self._draw_lines(world, origin, view, proj, options, selected_id, trails)
         if glows:
             self._draw_glows(glows, view, proj)
+
+    def _line_vertices(self, world, origin, options, selected_id, trails):
+        """Build (mode, vertex array) pieces in float64 relative to the origin, then cast."""
+        pieces: list[tuple[int, np.ndarray]] = []
+
+        def add(mode: int, pts: np.ndarray, rgba: np.ndarray) -> None:
+            v = np.empty((len(pts), 7), dtype=np.float32)
+            v[:, :3] = pts  # float64 -> float32 only after the origin was subtracted
+            v[:, 3:] = rgba
+            pieces.append((mode, v))
+
+        for body in world.bodies:
+            parent_pos = None
+            if body.parent_id is not None:
+                try:
+                    parent_pos = world.pos[world.index_of(body.parent_id)] - origin
+                except KeyError:
+                    pass
+            if options.show_orbits:
+                osc = osculating_elements(world, body.id)
+                if osc is not None:
+                    primary_id, el = osc
+                    pts = conic_points(el, ORBIT_POINTS)
+                    if pts.any():
+                        centre = world.pos[world.index_of(primary_id)] - origin
+                        rgba = (
+                            SELECTED_ORBIT_COLOR
+                            if body.id == selected_id
+                            else (*body.color, ORBIT_ALPHA)
+                        )
+                        mode = moderngl.LINE_STRIP if el.is_open else moderngl.LINE_LOOP
+                        add(mode, pts + centre, np.asarray(rgba, dtype=np.float32))
+            if trails is not None and options.show_trails:
+                rel = trails.points(body.id)
+                if len(rel) >= 1:
+                    base = parent_pos if parent_pos is not None else -origin
+                    # Close the trail on the body's current position.
+                    pts = np.vstack([rel + base, world.pos[world.index_of(body.id)] - origin])
+                    rgba = np.empty((len(pts), 4), dtype=np.float32)
+                    rgba[:, :3] = body.color
+                    rgba[:, 3] = np.linspace(0.0, TRAIL_MAX_ALPHA, len(pts))
+                    add(moderngl.LINE_STRIP, pts, rgba)
+        return pieces
+
+    def _draw_lines(self, world, origin, view, proj, options, selected_id, trails) -> None:
+        pieces = self._line_vertices(world, origin, options, selected_id, trails)
+        if not pieces:
+            return
+        total = sum(len(v) for _, v in pieces)
+        if total > self._line_capacity:
+            self._grow_lines(max(total, 2 * self._line_capacity))
+        data = np.concatenate([v for _, v in pieces])
+        self._line_vbo.orphan()
+        self._line_vbo.write(data.tobytes())
+
+        ctx = self.ctx
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.DEFAULT_BLENDING
+        self._fbo.depth_mask = False  # depth-tested, but lines never occlude anything
+        prog = self._line_prog
+        prog["u_view"].write(to_gl(view))
+        prog["u_proj"].write(to_gl(proj))
+        first = 0
+        for mode, v in pieces:
+            self._line_vao.render(mode, vertices=len(v), first=first)
+            first += len(v)
 
     def _upload_lights(self, world: World, centres: np.ndarray, view: np.ndarray) -> None:
         stars = [i for i, b in enumerate(world.bodies) if b.kind is BodyKind.STAR][:MAX_LIGHTS]
