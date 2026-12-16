@@ -120,3 +120,35 @@ def test_new_from_bundled_template():
     session.new_simulation(s, session.Template.SOLAR_SYSTEM, "Mine")
     assert s.scenario_path is None and s.scenario.name == "Mine"
     assert s.scenario.simulation.world.find("Jupiter") is not None
+
+
+def test_apply_settings_validates_and_applies():
+    import pytest
+
+    s = _state()
+    sim = s.scenario.simulation
+    s.dirty = False
+    session.apply_settings(s, "Renamed", 5.0, 100, True)
+    assert (s.scenario.name, sim.max_dt, sim.max_substeps) == ("Renamed", 5.0, 100)
+    assert s.scenario.start_paused and s.dirty
+    with pytest.raises(ValueError, match="max step"):
+        session.apply_settings(s, "x", 0.0, 100, False)
+    with pytest.raises(ValueError, match="max substeps"):
+        session.apply_settings(s, "x", 5.0, 0, False)
+    with pytest.raises(ValueError, match="name"):
+        session.apply_settings(s, "  ", 5.0, 100, False)
+    assert sim.max_dt == 5.0 and s.scenario.name == "Renamed"  # failures change nothing
+
+
+def test_start_paused_survives_save_load_and_new_and_reset():
+    from spacesim.core.scenario import dumps_scenario, loads_scenario
+
+    s = _state()
+    session.apply_settings(s, "P", 10.0, 500, True)
+    again = loads_scenario(dumps_scenario(s.scenario))
+    assert again.start_paused and again.simulation.paused
+    assert "start_paused" not in dumps_scenario(_state().scenario)
+    s.take_snapshot()
+    s.scenario.simulation.paused = False
+    session.reset_to_start(s)
+    assert s.scenario.simulation.paused

@@ -26,3 +26,25 @@ def test_format_speed():
 
     assert format_speed(7660.0) == "7.66 km/s"
     assert format_speed(12.0) == "12.0 m/s"
+
+
+def test_warp_label_uses_the_largest_whole_unit():
+    from spacesim.app.format import warp_label
+
+    assert warp_label(0.1) == "1 s = 0.1 s"
+    assert warp_label(1) == "1 s = 1 s"
+    assert warp_label(100) == "1 s = 1.7 min"
+    assert warp_label(1e4) == "1 s = 2.8 h"
+    assert warp_label(1e5) == "1 s = 1.2 d"
+    assert warp_label(1e7) == "1 s = 116 d"
+
+
+def test_sim_clock_shows_utc_date_with_an_epoch_else_elapsed_time():
+    from datetime import UTC, datetime
+
+    from spacesim.app.format import sim_clock
+
+    epoch = datetime(2000, 1, 1, 12, tzinfo=UTC)
+    assert sim_clock(epoch, 0.0) == "2000-01-01 12:00:00 UTC"
+    assert sim_clock(epoch, 86400.0 + 61.0) == "2000-01-02 12:01:01 UTC"
+    assert sim_clock(None, 3 * DAY) == "T+ 3 d 00:00:00"

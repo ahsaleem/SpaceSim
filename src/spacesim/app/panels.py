@@ -1,4 +1,4 @@
-"""Dockable panels: Bodies, Inspector, Time, Events, and the status bar."""
+"""Panels: Bodies, Inspector, Events, the time toolbar, and the status bar."""
 
 from __future__ import annotations
 
@@ -7,17 +7,25 @@ import math
 import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import add_body_dialog, commands, dialogs
-from spacesim.app.format import format_distance, format_duration, format_mass, format_speed
+from spacesim.app import add_body_dialog, commands, dialogs, session
+from spacesim.app.format import (
+    format_distance,
+    format_duration,
+    format_mass,
+    format_speed,
+    sim_clock,
+    warp_label,
+)
 from spacesim.app.hierarchy_view import Node, chunk_children, remove_message, tree
 from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
 from spacesim.core.bodies import Body
 from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.units import G
+from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
+TOOLBAR_SLIDER_WIDTH = 220.0
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
 
 _remove_request: dict = {"body_id": None}
@@ -237,23 +245,80 @@ def inspector_panel(state: AppState) -> None:
         request_remove(body.id)
 
 
-def time_panel(state: AppState) -> None:
+def time_toolbar(state: AppState) -> None:
+    """Play/Pause, discrete speed slider, sim clock and the warp-limited flag (one row)."""
     sim = state.scenario.simulation
-    _, sim.paused = imgui.checkbox("Paused", sim.paused)
+    if imgui.button("Play" if sim.paused else "Pause", (60, 0)):
+        commands.toggle_pause(state)
     imgui.same_line()
-    if imgui.button("<<"):
-        commands.warp_down(state)
+    idx = min(range(len(commands.WARP_STEPS)), key=lambda i: abs(commands.WARP_STEPS[i] - sim.time_warp))
+    imgui.set_next_item_width(TOOLBAR_SLIDER_WIDTH)
+    changed, idx = imgui.slider_int(
+        "##warp", idx, 0, len(commands.WARP_STEPS) - 1, warp_label(sim.time_warp)
+    )
+    if changed:
+        sim.time_warp = commands.WARP_STEPS[idx]
     imgui.same_line()
-    if imgui.button(">>"):
-        commands.warp_up(state)
-    imgui.same_line()
-    imgui.text(f"warp {sim.time_warp:g}x")
-    imgui.same_line()
-    imgui.text_disabled(f"(effective {sim.effective_warp:.3g}x)")
+    imgui.text(sim_clock(state.scenario.epoch, sim.world.time))
     if sim.warp_limited:
         imgui.same_line()
-        imgui.text_colored(WARP_LIMITED_COLOR, "warp limited")
-    imgui.text(f"Sim time: {format_duration(sim.world.time)}")
+        imgui.text_colored(WARP_LIMITED_COLOR, f"warp limited ({sim.effective_warp:.3g}x)")
+
+
+_SETTINGS_POPUP = "Simulation settings"
+_settings: dict = {"open": False}
+
+
+def request_settings(state: AppState) -> None:
+    sim = state.scenario.simulation
+    _settings.update(
+        open=True,
+        name=state.scenario.name,
+        max_dt=f"{sim.max_dt:g}",
+        substeps=sim.max_substeps,
+        start_paused=state.scenario.start_paused,
+        error="",
+    )
+
+
+def _apply_settings_draft(state: AppState) -> bool:
+    try:
+        max_dt = parse_quantity(_settings["max_dt"], "s")
+    except ValueError as err:
+        _settings["error"] = f"max step: {err}"
+        return False
+    try:
+        session.apply_settings(
+            state, _settings["name"], max_dt, _settings["substeps"], _settings["start_paused"]
+        )
+    except ValueError as err:
+        _settings["error"] = str(err)
+        return False
+    return True
+
+
+def draw_settings_dialog(state: AppState) -> None:
+    """The Simulation > Settings modal. Call once per frame from the top level of the GUI."""
+    if _settings["open"]:
+        _settings["open"] = False
+        imgui.open_popup(_SETTINGS_POPUP)
+    opened, _ = imgui.begin_popup_modal(_SETTINGS_POPUP, None, imgui.WindowFlags_.always_auto_resize)
+    if not opened:
+        return
+    _, _settings["name"] = imgui.input_text("Name", _settings["name"])
+    _, _settings["max_dt"] = imgui.input_text("Max step", _settings["max_dt"])
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("Longest integrator step, e.g. 10 s or 1 min")
+    _, _settings["substeps"] = imgui.input_int("Max substeps", _settings["substeps"])
+    _, _settings["start_paused"] = imgui.checkbox("Start paused", _settings["start_paused"])
+    if _settings["error"]:
+        imgui.text_colored(ERROR_COLOR, _settings["error"])
+    if imgui.button("OK") and _apply_settings_draft(state):
+        imgui.close_current_popup()
+    imgui.same_line()
+    if imgui.button("Cancel"):
+        imgui.close_current_popup()
+    imgui.end_popup()
 
 
 def events_panel(state: AppState) -> None:
@@ -303,6 +368,22 @@ def _bodies_menu(state: AppState) -> None:
         add_body_dialog.request_open(state)
 
 
+def _simulation_menu(state: AppState) -> None:
+    sim = state.scenario.simulation
+    if imgui.menu_item("Play" if sim.paused else "Pause", "Space", False)[0]:
+        commands.toggle_pause(state)
+    if imgui.begin_menu("Speed"):
+        for step in commands.WARP_STEPS:
+            if imgui.menu_item(warp_label(step), "", sim.time_warp == step)[0]:
+                sim.time_warp = step
+        imgui.end_menu()
+    if imgui.menu_item("Reset to start", "Ctrl+R", False)[0]:
+        session.reset_to_start(state)
+    imgui.separator()
+    if imgui.menu_item("Settings...", "", False)[0]:
+        request_settings(state)
+
+
 def menu_bar(state: AppState) -> None:
     if imgui.begin_menu("File"):
         if imgui.menu_item("Open...", "Ctrl+O", False)[0]:
@@ -317,6 +398,9 @@ def menu_bar(state: AppState) -> None:
         imgui.end_menu()
     if imgui.begin_menu("Bodies"):
         _bodies_menu(state)
+        imgui.end_menu()
+    if imgui.begin_menu("Simulation"):
+        _simulation_menu(state)
         imgui.end_menu()
     if imgui.begin_menu("View"):
         opts = state.options

@@ -43,7 +43,6 @@ def _docking_params(state: AppState, viewport_gui) -> hello_imgui.DockingParams:
         window("Viewport", "MainDockSpace", viewport_gui),
         window("Bodies", "LeftSpace", lambda: panels.bodies_panel(state)),
         window("Inspector", "RightSpace", lambda: panels.inspector_panel(state)),
-        window("Time", "BottomSpace", lambda: panels.time_panel(state)),
         window("Events", "BottomSpace", lambda: panels.events_panel(state)),
     ]
     return params
@@ -69,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     def per_frame() -> None:
         add_body_dialog.draw(state)
         panels.draw_remove_dialog(state)
+        panels.draw_settings_dialog(state)
         sim = state.scenario.simulation
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         state.trails.record(sim.world)

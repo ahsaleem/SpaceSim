@@ -133,3 +133,12 @@ def test_scenario_rejects_bad_epoch_and_frame():
 def test_old_scenarios_default_to_no_epoch_equatorial():
     sc = load_scenario(SCENARIO_DIR / "earth_moon.toml")
     assert sc.epoch is None and sc.frame == "equatorial"
+
+
+def test_start_paused_round_trips_and_rejects_non_booleans():
+    sc = loads_scenario('name = "x"\nstart_paused = true\n')
+    assert sc.start_paused and sc.simulation.paused
+    assert loads_scenario(dumps_scenario(sc)).start_paused
+    assert not loads_scenario('name = "x"\n').simulation.paused
+    with pytest.raises(ScenarioError, match="start_paused"):
+        loads_scenario('name = "x"\nstart_paused = "yes"\n')

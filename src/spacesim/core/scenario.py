@@ -16,7 +16,7 @@ from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
 _TOP_KEYS = {"name", "description", "time", "max_dt", "max_substeps", "barycentric", "body",
-             "epoch", "frame"}
+             "epoch", "frame", "start_paused"}
 _BODY_KEYS = {
     "name", "kind", "mass", "radius", "parent", "color", "texture", "rotation_period",
     "orbit", "state", "emits_light",
@@ -35,6 +35,7 @@ class Scenario:
     simulation: Simulation
     epoch: datetime | None = None
     frame: Literal["equatorial", "ecliptic"] = "equatorial"
+    start_paused: bool = False
 
 
 def _check_keys(raw: dict, allowed: set[str], where: str) -> None:
@@ -162,6 +163,9 @@ def loads_scenario(text: str) -> Scenario:
     frame = data.get("frame", "equatorial")
     if frame not in ("equatorial", "ecliptic"):
         raise ScenarioError("'frame' must be \"equatorial\" or \"ecliptic\"")
+    start_paused = data.get("start_paused", False)
+    if not isinstance(start_paused, bool):
+        raise ScenarioError("'start_paused' must be true or false")
     entries = data.get("body", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise ScenarioError("'body' must be a list of [[body]] tables")
@@ -219,7 +223,8 @@ def loads_scenario(text: str) -> Scenario:
         )
     except (ValueError, TypeError) as exc:
         raise ScenarioError(str(exc)) from None
-    return Scenario(data["name"], data.get("description", ""), sim, epoch, frame)
+    sim.paused = start_paused
+    return Scenario(data["name"], data.get("description", ""), sim, epoch, frame, start_paused)
 
 
 def load_scenario(path: str | Path) -> Scenario:
@@ -260,6 +265,8 @@ def dumps_scenario(scenario: Scenario) -> str:
         doc["epoch"] = scenario.epoch.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if scenario.frame == "ecliptic":
         doc["frame"] = "ecliptic"
+    if scenario.start_paused:
+        doc["start_paused"] = True
     doc |= {
         "time": world.time,
         "max_dt": sim.max_dt,

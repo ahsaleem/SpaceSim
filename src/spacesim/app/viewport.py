@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from imgui_bundle import imgui
 
-from spacesim.app import add_body_dialog, commands, dialogs, panels
+from spacesim.app import add_body_dialog, commands, dialogs, panels, session
 from spacesim.app.hierarchy_view import focus_choices
 from spacesim.app.state import AppState
 from spacesim.render.renderer import Renderer
@@ -27,6 +27,7 @@ class Viewport:
     _combo_rect: tuple[float, float, float, float] | None = None  # last frame, screen px
 
     def show(self, state: AppState) -> None:
+        panels.time_toolbar(state)  # a row above the image; the image takes what is left
         avail = imgui.get_content_region_avail()
         w, h = int(avail.x), int(avail.y)
         if w < 1 or h < 1:
@@ -108,6 +109,8 @@ class Viewport:
                 dialogs.save(state)
             elif pressed(Key.o, False):
                 dialogs.open_dialog(state)
+            elif pressed(Key.r, False):
+                session.reset_to_start(state)
             return
         if pressed(Key.space, False):
             commands.toggle_pause(state)

@@ -85,6 +85,25 @@ def _ids(world: World) -> set[int]:
     return {b.id for b in world.bodies}
 
 
+def apply_settings(
+    state: AppState, name: str, max_dt: float, max_substeps: int, start_paused: bool
+) -> None:
+    """Apply the Settings dialog. Raises ValueError naming the field; on error nothing changes."""
+    name = name.strip()
+    if not name:
+        raise ValueError("name must not be empty")
+    if not max_dt > 0:
+        raise ValueError(f"max step must be > 0, got {max_dt}")
+    if max_substeps < 1:
+        raise ValueError(f"max substeps must be >= 1, got {max_substeps}")
+    sim = state.scenario.simulation
+    state.scenario.name = name
+    sim.max_dt = max_dt
+    sim.max_substeps = max_substeps
+    state.scenario.start_paused = start_paused
+    state.mark_dirty()
+
+
 def new_simulation(
     state: AppState, template: Template, name: str, central: CentralBody | None = None
 ) -> None:
