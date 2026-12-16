@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 from imgui_bundle import imgui
 
@@ -22,11 +23,21 @@ NODE_STEPS = (-10.0, -1.0, 1.0, 10.0)  # m/s
 
 # Typed text and the last error of each field, keyed by (body id, field key).
 _edits: dict[tuple[int, str], dict] = {}
+_scenario_id: int | None = None  # the scenario the two dicts belong to
 _add_node: dict[int, dict] = {}  # per body: chosen NodeAt and the duration text
 
 
 def _fmt(value: float) -> str:
     return f"{value:.10g}"
+
+
+def draft_text_after(active: bool, text: str | None, failed: bool) -> str | None:
+    """Typed text to keep for a field this frame: None shows the real value again.
+
+    The text stays while the field is being edited, and while its entry is rejected (so it sits
+    beside its error). Otherwise (clicked away, Escape, or committed) the real value is shown.
+    """
+    return text if (active or failed) else None
 
 
 def _typed_field(
@@ -37,15 +48,14 @@ def _typed_field(
     shown = edit["text"] if edit["text"] is not None else _fmt(value)
     imgui.set_next_item_width(90)
     entered, text = imgui.input_text(label, shown, imgui.InputTextFlags_.enter_returns_true)
-    if imgui.is_item_active():
-        edit["text"] = text
+    active = imgui.is_item_active()
     if entered or imgui.is_item_deactivated_after_edit():
         try:
             commit(parse_quantity(text, unit))
             edit["error"] = ""
         except ValueError as err:
             edit["error"] = str(err)
-        edit["text"] = None
+    edit["text"] = draft_text_after(active, text, bool(edit["error"]))
     if edit["error"]:
         imgui.text_colored(ERROR_COLOR, edit["error"])
 
@@ -139,31 +149,43 @@ def _add_node_row(state: AppState, body: Body) -> None:
 
 def _node_rows(state: AppState, body: Body) -> None:
     world = state.scenario.simulation.world
-    removed: int | None = None
-    for index, node in enumerate(list(body.maneuvers)):
-        imgui.push_id(index)
+    live = {id(n) for n in body.maneuvers}
+    for key in [k for k in _edits if k[0] == body.id and k[1].startswith("node:")]:
+        if int(key[1].split(":")[1]) not in live:
+            del _edits[key]  # the node fired, was removed or was replaced
+    for node in list(body.maneuvers):
+        imgui.push_id(id(node))
+        current = [node]  # the node as of now; a commit replaces it
         imgui.text(f"{format_countdown(node.time - world.time)}   |dv| {node.dv:.1f} m/s")
         values = [node.prograde, node.normal, node.radial]
         for comp, name in enumerate(("Prograde", "Normal", "Radial")):
 
-            def commit(v: float, comp: int = comp, index: int = index) -> None:
-                current = body.maneuvers[index]
-                new = [current.prograde, current.normal, current.radial]
+            def commit(v: float, comp: int = comp, current: list = current) -> None:
+                m = current[0]
+                new = [m.prograde, m.normal, m.radial]
                 new[comp] = v
-                commands.set_node_dv(state, body.id, index, *new)
+                current[0] = commands.set_node_dv(state, body.id, m, *new)
 
-            _typed_field(body.id, f"n{index}c{comp}", f"{name}##v", values[comp], "m/s", commit)
+            _typed_field(body.id, f"node:{id(node)}:{comp}", f"{name}##v", values[comp], "m/s", commit)
             for step in NODE_STEPS:
                 imgui.same_line()
                 if imgui.small_button(f"{step:+.0f}##{comp}_{step}"):
-                    commit(values[comp] + step)
+                    _guarded(body.id, f"node:{id(node)}:btn", partial(commit, values[comp] + step))
         if imgui.button("Remove node"):
-            removed = index
+            _guarded(body.id, f"node:{id(node)}:btn", partial(commands.remove_node, state, body.id, current[0]))
+        error = _edits.get((body.id, f"node:{id(node)}:btn"), {}).get("error", "")
+        if error:
+            imgui.text_colored(ERROR_COLOR, error)
         imgui.pop_id()
-    if removed is not None:
-        commands.remove_node(state, body.id, removed)
-        for key in [k for k in _edits if k[0] == body.id and k[1].startswith("n")]:
-            del _edits[key]  # node indices shifted: forget typed text and errors
+
+
+def _guarded(body_id: int, key: str, action: Callable[[], None]) -> None:
+    """Run a button action; a ValueError becomes that button's error text instead of a crash."""
+    try:
+        action()
+        _edits.pop((body_id, key), None)
+    except ValueError as err:
+        _edits[(body_id, key)] = {"text": None, "error": str(err)}
 
 
 def engine_section(state: AppState, body: Body) -> None:
@@ -172,6 +194,11 @@ def engine_section(state: AppState, body: Body) -> None:
         return
     if not imgui.collapsing_header("Engine", imgui.TreeNodeFlags_.default_open):
         return
+    global _scenario_id
+    if _scenario_id != id(state.scenario):  # New, Open or Reset installed another scenario
+        _edits.clear()
+        _add_node.clear()
+        _scenario_id = id(state.scenario)
     imgui.push_id("engine")
     if body.engine is None:
         if imgui.button("Add engine"):

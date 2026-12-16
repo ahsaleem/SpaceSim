@@ -441,13 +441,13 @@ def test_set_node_dv_keeps_time(state):
     commands.set_engine(state, iss.id, 300.0, 100.0)
     commands.add_node(state, iss.id, NodeAt.IN, 60.0)
     t = iss.maneuvers[0].time
-    commands.set_node_dv(state, iss.id, 0, 5.0, 1.0, -2.0)
+    commands.set_node_dv(state, iss.id, iss.maneuvers[0], 5.0, 1.0, -2.0)
     m = iss.maneuvers[0]
     assert (m.time, m.prograde, m.normal, m.radial) == (t, 5.0, 1.0, -2.0)
     with pytest.raises(ValueError):
-        commands.set_node_dv(state, iss.id, 0, float("inf"), 0.0, 0.0)
+        commands.set_node_dv(state, iss.id, iss.maneuvers[0], float("inf"), 0.0, 0.0)
     assert iss.maneuvers[0] == m
-    commands.remove_node(state, iss.id, 0)
+    commands.remove_node(state, iss.id, iss.maneuvers[0])
     assert iss.maneuvers == []
 
 
@@ -491,3 +491,50 @@ def test_reset_restores_propellant_and_nodes(state):
     assert iss.engine.propellant == pytest.approx(prop)
     assert iss.mass == pytest.approx(mass)
     assert iss.maneuvers == nodes
+
+
+def _engine_iss(state):
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    return iss
+
+
+def test_set_node_dv_on_vanished_node_raises(state):
+    from spacesim.core.maneuvers import NodeAt
+    from spacesim.core.propulsion import Maneuver
+
+    iss = _engine_iss(state)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    stranger = Maneuver(60.0)  # equal to nothing in the list by identity
+    with pytest.raises(ValueError, match="no longer exists"):
+        commands.set_node_dv(state, iss.id, stranger, 1.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="no longer exists"):
+        commands.remove_node(state, iss.id, stranger)
+    assert len(iss.maneuvers) == 1
+
+
+def test_remove_node_by_identity(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _engine_iss(state)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)  # equal time, distinct objects
+    first, second = iss.maneuvers
+    commands.remove_node(state, iss.id, second)
+    assert len(iss.maneuvers) == 1 and iss.maneuvers[0] is first
+    with pytest.raises(ValueError, match="no longer exists"):
+        commands.remove_node(state, iss.id, second)
+
+
+def test_set_node_dv_targets_same_node_after_insert(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _engine_iss(state)
+    commands.add_node(state, iss.id, NodeAt.IN, 600.0)
+    a = iss.maneuvers[0]
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    b = iss.maneuvers[0]
+    assert b is not a
+    commands.set_node_dv(state, iss.id, a, 7.0, 0.0, 0.0)
+    assert iss.maneuvers[0] is b and b.prograde == 0.0
+    assert iss.maneuvers[1].prograde == 7.0 and iss.maneuvers[1].time == a.time

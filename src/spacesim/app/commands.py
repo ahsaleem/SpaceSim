@@ -384,16 +384,26 @@ def add_node(state: AppState, body_id: int, at: NodeAt, duration: float = 0.0) -
     return index
 
 
+def _node_index(body: Body, node: Maneuver) -> int:
+    for index, candidate in enumerate(body.maneuvers):
+        if candidate is node:
+            return index
+    raise ValueError("that node no longer exists")
+
+
 def set_node_dv(
-    state: AppState, body_id: int, index: int, prograde: float, normal: float, radial: float
-) -> None:
+    state: AppState, body_id: int, node: Maneuver, prograde: float, normal: float, radial: float
+) -> Maneuver:
+    """Replace `node` (found by identity) with one of the same time and new delta-v; returns it."""
     body = _test_particle(state, body_id)
-    old = body.maneuvers[index]
-    body.maneuvers[index] = Maneuver(old.time, float(prograde), float(normal), float(radial))
+    index = _node_index(body, node)
+    new = Maneuver(node.time, float(prograde), float(normal), float(radial))
+    body.maneuvers[index] = new
     state.mark_dirty()
+    return new
 
 
-def remove_node(state: AppState, body_id: int, index: int) -> None:
+def remove_node(state: AppState, body_id: int, node: Maneuver) -> None:
     body = _test_particle(state, body_id)
-    del body.maneuvers[index]
+    del body.maneuvers[_node_index(body, node)]
     state.mark_dirty()
