@@ -75,3 +75,12 @@ def test_request_open_remembers_parent():
     add_body_dialog.request_open(None)
     assert add_body_dialog._dlg["parent_id"] is None
     add_body_dialog._dlg["request"] = False
+
+
+def test_duplicate_names_stay_distinct_by_id():
+    w = World()
+    p = w.add(Body("P", "planet", 1e24, 1e6), [0, 0, 0], [0, 0, 0])
+    a = w.add(Body("Twin", "moon", 1.0, 1.0, parent_id=p), [1e7, 0, 0], [0, 0, 0])
+    b = w.add(Body("Twin", "moon", 1.0, 1.0, parent_id=p), [2e7, 0, 0], [0, 0, 0])
+    assert [n.body_id for n in tree(w)[0].children] == [a, b]
+    assert [i for i, _ in focus_choices(w)] == [p, a, b]

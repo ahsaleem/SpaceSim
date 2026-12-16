@@ -70,10 +70,13 @@ def _tree_node(state: AppState, world: World, node: Node) -> None:
             if not group:
                 for kid in kids:
                     _tree_node(state, world, kid)
-            elif imgui.tree_node(group):
-                for kid in kids:
-                    _tree_node(state, world, kid)
-                imgui.tree_pop()
+            else:
+                imgui.push_id(kids[0].body_id)
+                if imgui.tree_node(group):
+                    for kid in kids:
+                        _tree_node(state, world, kid)
+                    imgui.tree_pop()
+                imgui.pop_id()
         imgui.tree_pop()
     imgui.pop_id()
 
@@ -272,20 +275,24 @@ def status_bar(state: AppState) -> None:
 
 
 def _menu_node(state: AppState, node: Node) -> None:
-    if not imgui.begin_menu(node.name):
-        return
-    _body_actions(state, node.body_id)
-    if node.children:
-        imgui.separator()
-        for group, kids in chunk_children(node.children):
-            if not group:
-                for kid in kids:
-                    _menu_node(state, kid)
-            elif imgui.begin_menu(group):
-                for kid in kids:
-                    _menu_node(state, kid)
-                imgui.end_menu()
-    imgui.end_menu()
+    imgui.push_id(node.body_id)  # names are not unique; ids scope each body's menu items
+    if imgui.begin_menu(node.name):
+        _body_actions(state, node.body_id)
+        if node.children:
+            imgui.separator()
+            for group, kids in chunk_children(node.children):
+                if not group:
+                    for kid in kids:
+                        _menu_node(state, kid)
+                    continue
+                imgui.push_id(kids[0].body_id)  # chunk labels can repeat
+                if imgui.begin_menu(group):
+                    for kid in kids:
+                        _menu_node(state, kid)
+                    imgui.end_menu()
+                imgui.pop_id()
+        imgui.end_menu()
+    imgui.pop_id()
 
 
 def _bodies_menu(state: AppState) -> None:

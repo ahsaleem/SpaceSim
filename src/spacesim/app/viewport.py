@@ -87,8 +87,10 @@ class Viewport:
             for body_id, name in choices:
                 if needle and needle not in name.lower():
                     continue
+                imgui.push_id(body_id)
                 if imgui.selectable(name, body_id == state.camera.target_id)[0]:
                     commands.focus(state, body_id)
+                imgui.pop_id()
             imgui.end_combo()
         low, high = imgui.get_item_rect_min(), imgui.get_item_rect_max()
         self._combo_rect = (top_left.x, low.y, high.x, high.y)
