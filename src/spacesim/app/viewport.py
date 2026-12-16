@@ -8,7 +8,7 @@ from imgui_bundle import imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, panels, session
 from spacesim.app.hierarchy_view import focus_choices
-from spacesim.app.prediction_view import prediction_markers
+from spacesim.app.prediction_view import displayed_path, prediction_markers
 from spacesim.app.state import AppState, Pending
 from spacesim.render.renderer import Renderer
 
@@ -54,7 +54,7 @@ class Viewport:
             state.selected_id,
             state.trails,
             state.ghost,
-            state.prediction.path if state.prediction is not None else None,
+            displayed_path(state),
         )
         if tex is None:
             return

@@ -9,6 +9,7 @@ from imgui_bundle import imgui
 
 from spacesim.app import commands
 from spacesim.app.format import format_countdown, format_distance
+from spacesim.app.prediction_view import displayed_path
 from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR
 from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body
@@ -149,12 +150,12 @@ def _add_node_row(state: AppState, body: Body) -> None:
 
 def _node_result(state: AppState, body: Body, node) -> str:
     """The orbit after this node as the prediction found it: altitudes of Pe and Ap."""
-    p = state.prediction
-    if p is None or p.path.craft_id != body.id:
+    path = displayed_path(state)
+    if path is None or path.craft_id != body.id:
         return "computing..."
-    burn = next((b for b in p.path.burns if abs(b.time - node.time) < 1e-3), None)
+    burn = next((b for b in path.burns if abs(b.time - node.time) < 1e-3), None)
     if burn is None:
-        return "computing..." if not p.path.done else "no result"
+        return "computing..." if not path.done else "no result"
     if burn.periapsis is None:
         return "no orbit after this node"
     pe = format_distance(burn.periapsis - burn.primary_radius)

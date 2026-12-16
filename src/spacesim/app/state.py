@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from spacesim.app.orbit_draft import OrbitDraft
-from spacesim.core.prediction import Predictor
+from spacesim.core.prediction import PredictedPath, Predictor
 from spacesim.core.scenario import Scenario, dumps_scenario
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import Ghost, RenderOptions
@@ -39,6 +39,7 @@ class AppState:
     burn_draft: tuple[float, float, float] = (0.0, 0.0, 0.0)  # Burn now fields (m/s)
     prediction: Predictor | None = None  # trajectory prediction of the selected craft
     prediction_key: tuple | None = None  # what it was predicted from; a change restarts it
+    prediction_shown: PredictedPath | None = None  # last finished path, kept while a refresh runs
     prediction_started: float = 0.0  # real time (perf_counter) of its start
     snapshot: str = ""  # scenario TOML text at the last clean point; "Reset to start" restores it
 

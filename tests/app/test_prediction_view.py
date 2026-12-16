@@ -9,6 +9,7 @@ from spacesim.app import commands
 from spacesim.app.prediction_view import (
     PREDICTION_REFRESH,
     PREDICTION_SLICE,
+    displayed_path,
     prediction_markers,
     update_prediction,
 )
@@ -280,3 +281,29 @@ def test_update_prediction_slice_with_1000_satellites(state):
     print(f"construction call {first * 1e3:.2f} ms, later call {later * 1e3:.2f} ms")
     assert state.prediction is not None
     assert first < slack and later < slack
+
+
+def test_refresh_keeps_old_path_until_new_done(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    old = finish(state)
+    assert displayed_path(state) is old
+    world(state).time += 10.0
+    update_prediction(state, PREDICTION_REFRESH + 1.0, slice_s=1e-9)
+    assert not state.prediction.path.done
+    assert displayed_path(state) is old  # keeps the finished path meanwhile
+    for _ in range(2000):
+        update_prediction(state, PREDICTION_REFRESH + 1.0, slice_s=1.0)
+        if state.prediction.path.done:
+            break
+    assert state.prediction.path.done
+    assert displayed_path(state) is state.prediction.path and displayed_path(state) is not old
+
+
+def test_key_change_drops_old_path_immediately(state):
+    arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
+    old = finish(state)
+    state.burn_draft = (10.0, 0.0, 0.0)
+    update_prediction(state, 0.0, slice_s=1e-9)
+    shown = displayed_path(state)
+    assert shown is not old and shown is state.prediction.path
+    assert not shown.done

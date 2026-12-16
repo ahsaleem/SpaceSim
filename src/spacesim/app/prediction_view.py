@@ -12,7 +12,7 @@ import numpy as np
 from spacesim.app.format import format_countdown, format_distance, format_duration
 from spacesim.app.state import AppState
 from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body
-from spacesim.core.prediction import MarkerKind, Predictor
+from spacesim.core.prediction import MarkerKind, PredictedPath, Predictor
 from spacesim.core.propulsion import Maneuver
 from spacesim.render.camera import project_to_screen
 
@@ -24,6 +24,7 @@ CIRCULAR_SPREAD = 1e-3  # (ap - pe) / (ap + pe) below this: no Pe / Ap labels
 def _clear(state: AppState) -> None:
     state.prediction = None
     state.prediction_key = None
+    state.prediction_shown = None
 
 
 def _craft(state: AppState) -> Body | None:
@@ -40,6 +41,16 @@ def _craft(state: AppState) -> Body | None:
     if not body.maneuvers and not any(state.burn_draft):
         return None
     return body
+
+
+def displayed_path(state: AppState) -> PredictedPath | None:
+    """The path to draw and label: the finished old one while a timed refresh recomputes."""
+    p = state.prediction
+    if p is None:
+        return None
+    if state.prediction_shown is not None and not p.path.done:
+        return state.prediction_shown
+    return p.path
 
 
 def _has(world, body_id: int) -> bool:
@@ -78,6 +89,10 @@ def update_prediction(state: AppState, now: float, slice_s: float = PREDICTION_S
             and first != world.time
         )
     if restart:
+        # Only the timer: the plan is unchanged, so keep showing the finished path meanwhile.
+        refresh = p is not None and key == state.prediction_key and p.path.done
+        refresh = refresh and _has(world, p.path.reference_id)
+        shown = p.path if refresh else None
         try:
             extra = [Maneuver(world.time, *state.burn_draft)] if any(state.burn_draft) else []
             p = Predictor(sim, body.id, extra)
@@ -85,18 +100,20 @@ def update_prediction(state: AppState, now: float, slice_s: float = PREDICTION_S
             _clear(state)
             return
         state.prediction, state.prediction_key = p, key
+        state.prediction_shown = shown
         state.prediction_started = now
     left = slice_s - (time.perf_counter() - started)
     if left > 0 and not p.path.done:
         p.advance(left)
+    if p.path.done:
+        state.prediction_shown = None
 
 
 def prediction_markers(state: AppState, w: int, h: int) -> list[tuple[str, float, float]]:
     """(text, x, y) pixel anchors for the predicted path's labels, top-left origin."""
-    p = state.prediction
-    if p is None or w < 1 or h < 1 or not p.path.markers:
+    path = displayed_path(state)
+    if path is None or w < 1 or h < 1 or not path.markers:
         return []
-    path = p.path
     world = state.scenario.simulation.world
     try:
         ref = world.get(path.reference_id)  # by id: rows move when bodies come and go
