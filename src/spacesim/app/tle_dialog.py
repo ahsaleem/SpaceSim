@@ -105,12 +105,14 @@ def _open(state: AppState) -> None:
 def _start_parse(parser: tle_import.ParseState, generation: int, text: str) -> None:
     """Parse on a daemon thread; the result lands in _parse_result in one assignment."""
 
+    opened = _generation
+
     def work() -> None:
         try:
             records, errors = parse_tle_text(text)
         except Exception as err:  # noqa: BLE001 - "Checking..." must always resolve
             records, errors = [], [f"Could not read the text: {err}"]
-        _parse_slot.post(parser, generation, text, records, errors)
+        _parse_slot.post(parser, generation, text, records, errors, opened=opened)
 
     threading.Thread(target=work, name="tle-parse", daemon=True).start()
 

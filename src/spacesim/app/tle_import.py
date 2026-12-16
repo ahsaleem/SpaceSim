@@ -200,19 +200,23 @@ class ParseState:
 
 
 class ResultSlot:
-    """Where parse workers leave results for the draw thread; the newest generation wins."""
+    """Where parse workers leave results for the draw thread; the newest one wins.
+
+    Order is (opened, generation): the dialog open first, then the parse generation within it.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._item: tuple | None = None  # (owner, generation, *payload)
+        self._item: tuple | None = None  # (owner, (opened, generation), *payload)
 
-    def post(self, owner: object, generation: int, *payload) -> bool:
-        """Store a result unless a newer generation of the same owner is already waiting."""
+    def post(self, owner: object, generation: int, *payload, opened: int = 0) -> bool:
+        """Store a result unless a newer one is already waiting."""
+        order = (opened, generation)
         with self._lock:
             held = self._item
-            if held is not None and held[0] is owner and held[1] > generation:
+            if held is not None and held[1] > order:
                 return False
-            self._item = (owner, generation, *payload)
+            self._item = (owner, order, *payload)
             return True
 
     def take(self, owner: object) -> tuple | None:
@@ -222,4 +226,4 @@ class ResultSlot:
             if held is None or held[0] is not owner:
                 return None
             self._item = None
-            return held[1:]
+            return (held[1][1], *held[2:])

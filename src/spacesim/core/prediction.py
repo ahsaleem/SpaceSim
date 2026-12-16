@@ -124,6 +124,7 @@ class Predictor:
         )
         self.path = PredictedPath(craft_id, find_primary(world, craft_id))
         self._steps = 0
+        self._seg_apsides: list[tuple[float | None, float | None]] = []
         self._radii: list[float] = []  # |offset| of each sample, for apsis detection
         self._seen_events = 0
         self._soi_table: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -131,6 +132,7 @@ class Predictor:
             self.path.done = True  # nothing to measure the path against
             return
         self._append(now, self._offset(world), 0)
+        self._seg_apsides = [self._apsides(world)]  # per segment: (periapsis, apoapsis) radii
         self._inside = self._containing_soi(world)
 
     def advance(self, wall_budget: float) -> bool:
@@ -200,32 +202,37 @@ class Predictor:
                 kind = None
             if kind is not None:
                 p.markers.append(Marker(kind, p.times[-2], p.offsets[-2], segment=seg))
-        self._boundary_apsides()
 
-    def _boundary_apsides(self) -> None:
-        """Apsides that sit exactly on a burn sample, judged inside the segment they belong to.
+    def _apsides(self, w: World) -> tuple[float | None, float | None]:
+        """(periapsis, apoapsis) radii of the craft's osculating orbit about the reference."""
+        found = osculating_elements(w, self.craft_id) if _row(w, self.craft_id) is not None else None
+        if found is None or found[0] != self.path.reference_id:
+            return None, None
+        el = found[1]
+        return el.periapsis, (None if el.is_open else el.apoapsis)
 
-        A burn's sample closes one segment and opens the next. It is the segment's Pe if the
-        radius grows away from it (at the start) or shrinks into it (at the end), an Ap if the
-        opposite. The path start and the horizon end are never marked.
+    def _label_boundary(self, closing: int) -> None:
+        """Label the burn samples (indices closing, closing + 1) that are a segment's own apsis.
+
+        The closing sample ends the old segment, the opening one starts the new segment; each is
+        compared with the apsides of its segment's orbit. The path start is never labelled.
         """
         p = self.path
-        seg, radii = p.segment, self._radii
-        n = len(seg)
-        # The sample after a burn's opening sample: the opening one is the new segment's start.
-        if n >= 3 and seg[-3] != seg[-2] == seg[-1] and p.times[-3] == p.times[-2]:
-            r0, r1 = radii[-2], radii[-1]
-            if r1 > r0:
-                p.markers.append(Marker(MarkerKind.PERIAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
-            elif r1 < r0:
-                p.markers.append(Marker(MarkerKind.APOAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
-        # The burn's closing sample, once its opening twin is appended: the old segment's end.
-        if n >= 3 and seg[-3] == seg[-2] != seg[-1] and p.times[-2] == p.times[-1]:
-            r0, r1 = radii[-3], radii[-2]
-            if r1 > r0:
-                p.markers.append(Marker(MarkerKind.APOAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
-            elif r1 < r0:
-                p.markers.append(Marker(MarkerKind.PERIAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
+        if closing <= 0:
+            return
+        for index in (closing, closing + 1):
+            seg = p.segment[index]
+            r = self._radii[index]
+            pe, ap = self._seg_apsides[seg] if seg < len(self._seg_apsides) else (None, None)
+            for kind, target in ((MarkerKind.PERIAPSIS, pe), (MarkerKind.APOAPSIS, ap)):
+                if target is None or abs(r - target) > 1e-3 * r:
+                    continue
+                if any(
+                    m.kind is kind and m.segment == seg and m.time == p.times[index]
+                    for m in p.markers
+                ):
+                    continue
+                p.markers.append(Marker(kind, p.times[index], p.offsets[index], segment=seg))
 
     def _consume_events(self) -> None:
         events = self.sim.events
@@ -257,6 +264,8 @@ class Predictor:
             self._append(ev.time, offset, seg)
         self._append(ev.time, offset, seg + 1)
         p.markers.append(Marker(MarkerKind.NODE, ev.time, offset))
+        self._seg_apsides.append(self._apsides(w))  # the orbit the new segment follows
+        self._label_boundary(len(p.times) - 2)
 
         primary_name, primary_radius, pe, ap = "", 0.0, None, None
         found = osculating_elements(w, self.craft_id) if craft_row is not None else None

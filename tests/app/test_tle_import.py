@@ -357,3 +357,13 @@ def test_failing_parse_worker_still_resolves_checking(monkeypatch):
     assert done is not None
     assert parser.accept(*done)
     assert not parser.busy and "boom" in parser.result()[1][0]
+
+
+def test_result_slot_older_dialog_open_never_replaces_newer():
+    slot = tle_import.ResultSlot()
+    old, new = object(), object()
+    assert slot.post(new, 1, "current", opened=2)
+    assert not slot.post(old, 9, "slow, earlier open", opened=1)
+    assert slot.take(new) == (1, "current")
+    assert slot.post(old, 1, "x", opened=1) and slot.post(new, 1, "y", opened=2)
+    assert slot.take(old) is None and slot.take(new) == (1, "y")

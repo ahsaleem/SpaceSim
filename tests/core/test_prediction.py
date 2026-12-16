@@ -260,3 +260,37 @@ def test_markers_compare_by_identity():
     b = Marker(MarkerKind.NODE, 1.0, np.zeros(3))
     assert a != b and {a, b} - {b} == {a}
     assert len({a, b, a}) == 2
+
+
+def _apsis_markers(path):
+    return [(m.kind, m.time) for m in path.markers if m.kind in (MarkerKind.PERIAPSIS, MarkerKind.APOAPSIS)]
+
+
+def _eccentric(nodes, extra=(), e=0.3, nu=1.0):
+    mu = G * (M_EARTH + 1000.0)
+    r, v = elements_to_state(mu, OrbitalElements.from_a(1.0e7, e, nu=nu))
+    w, _, craft = earth_and_craft(nodes=nodes)
+    w.pos[1], w.vel[1] = r, v
+    w.invalidate()
+    return run_to_done(Predictor(Simulation(w), craft, extra))
+
+
+def test_burn_off_apsis_gets_no_false_apsides_but_keeps_interior_ones():
+    path = _eccentric([Maneuver(600.0, prograde=100.0)])
+    marks = _apsis_markers(path)
+    assert all(t != 600.0 for _, t in marks)
+    assert any(k is MarkerKind.PERIAPSIS for k, _ in marks)  # the real interior Pe
+
+
+def test_radial_burn_on_circular_orbit_gets_no_false_apsides():
+    w, _, craft = earth_and_craft(nodes=[Maneuver(600.0, radial=300.0)])
+    path = run_to_done(Predictor(Simulation(w), craft))
+    # the closing sample of the circular segment 0 may carry both (hidden as near-circular);
+    # the new segment's orbit has a lower Pe, so its opening sample is never an apsis
+    assert not [m for m in path.markers if m.segment == 1 and m.time == 600.0
+                and m.kind in (MarkerKind.PERIAPSIS, MarkerKind.APOAPSIS)]
+
+
+def test_burn_at_path_start_never_labels_t0():
+    path = _eccentric([], extra=[Maneuver(0.0, prograde=100.0)])
+    assert all(t != path.times[0] for _, t in _apsis_markers(path))

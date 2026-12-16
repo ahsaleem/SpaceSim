@@ -367,3 +367,17 @@ def test_leo_to_geo_transfer_orbit_is_labelled(state):
     labels = [t for t, _, _ in prediction_markers(s, 800, 600)]
     assert any(t.startswith("Pe ") for t in labels), labels
     assert any(t.startswith("Ap ") for t in labels), labels
+
+
+def test_radial_burn_on_circular_orbit_shows_no_apsis_label_at_the_node():
+    from spacesim.app.prediction_view import _marker_text
+    from spacesim.core.prediction import Predictor
+    from spacesim.core.simulation import Simulation
+    from spacesim.core.units import R_EARTH
+    from tests.core.test_prediction import earth_and_craft, run_to_done
+
+    w, _, craft = earth_and_craft(nodes=[Maneuver(600.0, radial=300.0)])
+    path = run_to_done(Predictor(Simulation(w), craft))
+    nodes = [m for m in path.markers if m.kind is MarkerKind.NODE]
+    texts = [_marker_text(path, m, nodes, R_EARTH, 0.0) for m in path.markers if m.time == 600.0]
+    assert [t for t in texts if t and t.startswith(("Pe", "Ap"))] == []
