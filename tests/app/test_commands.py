@@ -376,3 +376,182 @@ def test_set_warp_index_clamps_out_of_range(state):
     assert sim.time_warp == commands.WARP_STEPS[0]
     commands.set_warp_index(state, 3)
     assert sim.time_warp == commands.WARP_STEPS[3]
+
+
+def test_event_text_uses_event_text():
+    from spacesim.core.collisions import CollisionEvent
+    from spacesim.core.events import Notice
+
+    assert commands.event_text(CollisionEvent(1.0, 1, 2, "A", "B")) == "B collided with A"
+    assert commands.event_text(Notice(2.0, "hello")) == "hello"
+
+
+def _iss(state):
+    return w(state).find("ISS")
+
+
+def test_set_engine_validates(state):
+    iss = _iss(state)
+    mass = iss.mass
+    for isp, prop in ((float("nan"), 10.0), (300.0, mass), (300.0, mass * 2), (300.0, -1.0), (0.0, 1.0)):
+        with pytest.raises(ValueError):
+            commands.set_engine(state, iss.id, isp, prop)
+        assert iss.engine is None
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    assert iss.engine.isp == 300.0 and iss.engine.propellant == 100.0 and state.dirty
+    with pytest.raises(ValueError):
+        commands.set_engine(state, iss.id, 300.0, mass)
+    assert iss.engine.propellant == 100.0
+
+
+def test_burn_now_logs_event_and_marks_dirty(state):
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 0.25 * iss.mass)
+    state.dirty = False
+    n = len(state.scenario.simulation.events)
+    event = commands.burn_now(state, iss.id, 10.0, 0.0, 0.0)
+    assert event.applied == pytest.approx(10.0)
+    assert len(state.scenario.simulation.events) == n + 1
+    assert state.scenario.simulation.events[-1] is event
+    assert state.dirty
+    with pytest.raises(ValueError):
+        commands.burn_now(state, iss.id, float("nan"), 0.0, 0.0)
+
+
+def test_add_node_sorted_and_dirty(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    state.dirty = False
+    commands.add_node(state, iss.id, NodeAt.IN, 600.0)
+    i = commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    assert i == 0 and state.dirty
+    times = [m.time for m in iss.maneuvers]
+    assert times == sorted(times) and len(times) == 2
+    with pytest.raises(ValueError):
+        commands.add_node(state, iss.id, NodeAt.IN, 0.0)
+    assert len(iss.maneuvers) == 2
+
+
+def test_set_node_dv_keeps_time(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    t = iss.maneuvers[0].time
+    commands.set_node_dv(state, iss.id, iss.maneuvers[0], 5.0, 1.0, -2.0)
+    m = iss.maneuvers[0]
+    assert (m.time, m.prograde, m.normal, m.radial) == (t, 5.0, 1.0, -2.0)
+    with pytest.raises(ValueError):
+        commands.set_node_dv(state, iss.id, iss.maneuvers[0], float("inf"), 0.0, 0.0)
+    assert iss.maneuvers[0] == m
+    commands.remove_node(state, iss.id, iss.maneuvers[0])
+    assert iss.maneuvers == []
+
+
+def test_remove_engine_clears_nodes(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    commands.remove_engine(state, iss.id)
+    assert iss.engine is None and iss.maneuvers == []
+
+
+def test_engine_commands_reject_massive_bodies(state):
+    moon = w(state).find("Moon").id
+    with pytest.raises(ValueError):
+        commands.set_engine(state, moon, 300.0, 1.0)
+    with pytest.raises(ValueError):
+        commands.burn_now(state, moon, 1.0, 0.0, 0.0)
+    from spacesim.core.maneuvers import NodeAt
+
+    with pytest.raises(ValueError):
+        commands.add_node(state, moon, NodeAt.IN, 60.0)
+    assert w(state).get(moon).engine is None
+
+
+def test_reset_restores_propellant_and_nodes(state):
+    from spacesim.app import session
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 600.0)
+    state.take_snapshot()
+    prop, nodes, mass = iss.engine.propellant, list(iss.maneuvers), iss.mass
+    commands.burn_now(state, iss.id, 20.0, 0.0, 0.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    assert iss.engine.propellant < prop
+    session.reset_to_start(state)
+    iss = _iss(state)
+    assert iss.engine.propellant == pytest.approx(prop)
+    assert iss.mass == pytest.approx(mass)
+    assert iss.maneuvers == nodes
+
+
+def _engine_iss(state):
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    return iss
+
+
+def test_set_node_dv_on_vanished_node_raises(state):
+    from spacesim.core.maneuvers import NodeAt
+    from spacesim.core.propulsion import Maneuver
+
+    iss = _engine_iss(state)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    stranger = Maneuver(60.0)  # equal to nothing in the list by identity
+    with pytest.raises(ValueError, match="no longer exists"):
+        commands.set_node_dv(state, iss.id, stranger, 1.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="no longer exists"):
+        commands.remove_node(state, iss.id, stranger)
+    assert len(iss.maneuvers) == 1
+
+
+def test_remove_node_by_identity(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _engine_iss(state)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)  # equal time, distinct objects
+    first, second = iss.maneuvers
+    commands.remove_node(state, iss.id, second)
+    assert len(iss.maneuvers) == 1 and iss.maneuvers[0] is first
+    with pytest.raises(ValueError, match="no longer exists"):
+        commands.remove_node(state, iss.id, second)
+
+
+def test_set_node_dv_targets_same_node_after_insert(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _engine_iss(state)
+    commands.add_node(state, iss.id, NodeAt.IN, 600.0)
+    a = iss.maneuvers[0]
+    commands.add_node(state, iss.id, NodeAt.IN, 60.0)
+    b = iss.maneuvers[0]
+    assert b is not a
+    commands.set_node_dv(state, iss.id, a, 7.0, 0.0, 0.0)
+    assert iss.maneuvers[0] is b and b.prograde == 0.0
+    assert iss.maneuvers[1].prograde == 7.0 and iss.maneuvers[1].time == a.time
+
+
+def test_burn_now_rejects_huge_delta_v(state):
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    with pytest.raises(ValueError, match="10,000 km/s"):
+        commands.burn_now(state, iss.id, 1e200, 0.0, 0.0)
+
+
+def test_node_dv_rejects_huge_delta_v(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 600.0)
+    with pytest.raises(ValueError, match="10,000 km/s"):
+        commands.set_node_dv(state, iss.id, iss.maneuvers[0], 1e200, 0.0, 0.0)

@@ -27,6 +27,13 @@ def format_duration(seconds: float) -> str:
     return f"{sign}{days} d {clock}" if days else f"{sign}{clock}"
 
 
+def format_countdown(seconds: float) -> str:
+    """``"T-00:12:00"`` before a time, ``"T+00:00:05"`` after it."""
+    if seconds >= 0:
+        return "T-" + format_duration(seconds)
+    return "T+" + format_duration(-seconds)
+
+
 def format_distance(m: float) -> str:
     """``"950 m"``, ``"384,400 km"``, or ``"5.20 AU"`` from 0.1 AU up."""
     if not math.isfinite(m):

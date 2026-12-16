@@ -6,7 +6,9 @@ import sys
 
 import numpy as np
 
+from spacesim.core.collisions import CollisionEvent
 from spacesim.core.hierarchy import osculating_elements
+from spacesim.core.maneuvers import BurnEvent
 from spacesim.core.scenario import ScenarioError, load_scenario
 from spacesim.core.units import DAY, KM, G
 
@@ -36,12 +38,17 @@ def _run(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     sim.time_warp = args.warp
+    sim.paused = False  # nobody is here to press Play
+    sim.pause_before_burn = False
     e0 = sim.total_energy()
     end = args.days * DAY
     while sim.world.time < end:
         sim.advance(FRAME_SECONDS)
     _report(sim)
-    print(f"collisions: {len(sim.events)}")
+    collisions = sum(isinstance(e, CollisionEvent) for e in sim.events)
+    burns = sum(isinstance(e, BurnEvent) for e in sim.events)
+    print(f"collisions: {collisions}")
+    print(f"burns: {burns}")
     drift = (sim.total_energy() - e0) / abs(e0) if e0 else 0.0
     print(f"energy drift: {drift:.2e}")
     return 0

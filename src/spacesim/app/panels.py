@@ -7,8 +7,9 @@ import math
 import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import add_body_dialog, commands, dialogs, session
+from spacesim.app import add_body_dialog, commands, dialogs, session, tle_dialog
 from spacesim.app.add_body import parse_day_length
+from spacesim.app.engine_panel import engine_section
 from spacesim.app.format import (
     format_distance,
     format_duration,
@@ -287,6 +288,7 @@ def inspector_panel(state: AppState) -> None:
     body = world.get(state.selected_id)
     _overview(state, body)
     _orbit_section(state, body)
+    engine_section(state, body)
     _appearance_section(state, body)
     imgui.separator()
     if imgui.button("Focus"):
@@ -333,6 +335,7 @@ def request_settings(state: AppState) -> None:
         max_dt=f"{sim.max_dt:g}",
         substeps=sim.max_substeps,
         start_paused=state.scenario.start_paused,
+        pause_before_burn=sim.pause_before_burn,
         error="",
     )
 
@@ -345,7 +348,12 @@ def _apply_settings_draft(state: AppState) -> bool:
         return False
     try:
         session.apply_settings(
-            state, _settings["name"], max_dt, _settings["substeps"], _settings["start_paused"]
+            state,
+            _settings["name"],
+            max_dt,
+            _settings["substeps"],
+            _settings["start_paused"],
+            _settings["pause_before_burn"],
         )
     except ValueError as err:
         _settings["error"] = str(err)
@@ -367,6 +375,9 @@ def draw_settings_dialog(state: AppState) -> None:
         imgui.set_tooltip("Longest integrator step, e.g. 10 s or 1 min")
     _, _settings["substeps"] = imgui.input_int("Max substeps", _settings["substeps"])
     _, _settings["start_paused"] = imgui.checkbox("Start paused", _settings["start_paused"])
+    _, _settings["pause_before_burn"] = imgui.checkbox(
+        "Pause before each burn", _settings["pause_before_burn"]
+    )
     if _settings["error"]:
         imgui.text_colored(ERROR_COLOR, _settings["error"])
     if imgui.button("OK") and _apply_settings_draft(state):
@@ -380,7 +391,7 @@ def draw_settings_dialog(state: AppState) -> None:
 def events_panel(state: AppState) -> None:
     events = state.scenario.simulation.events
     if not events:
-        imgui.text_disabled("No collisions yet.")
+        imgui.text_disabled("No events yet.")
         return
     imgui.begin_child("events_scroll")
     at_bottom = imgui.get_scroll_y() >= imgui.get_scroll_max_y()
@@ -450,6 +461,9 @@ def menu_bar(state: AppState) -> None:
             dialogs.save(state)
         if imgui.menu_item("Save As...", "", False)[0]:
             dialogs.save_as_dialog(state)
+        imgui.separator()
+        if imgui.menu_item("Import satellites (TLE)...", "", False)[0]:
+            tle_dialog.request_open()
         imgui.separator()
         if imgui.menu_item("Quit", "", False)[0]:
             dialogs.act(state, Pending.QUIT)

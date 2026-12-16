@@ -1,5 +1,8 @@
 """World: body metadata plus structure-of-arrays state, addressed by stable ids."""
 
+from collections.abc import Iterable
+from dataclasses import replace
+
 import numpy as np
 
 from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
@@ -14,6 +17,7 @@ class World:
         self.acc_cache: np.ndarray | None = None
         self._index: dict[int, int] = {}
         self._next_id = 0
+        self.edits: int = 0  # bumped by invalidate(): stepping alone never changes it
         self._arrays: dict[str, np.ndarray] = {}
 
     def __len__(self) -> int:
@@ -29,6 +33,24 @@ class World:
         self.invalidate()
         return body.id
 
+    def add_many(self, bodies: list[Body], pos, vel) -> list[int]:
+        """Add several bodies with one array copy (add() in a loop is quadratic). Returns ids."""
+        if not bodies:
+            return []
+        pos = np.asarray(pos, dtype=np.float64).reshape(len(bodies), 3)
+        vel = np.asarray(vel, dtype=np.float64).reshape(len(bodies), 3)
+        ids = []
+        for body in bodies:
+            body.id = self._next_id
+            self._next_id += 1
+            self._index[body.id] = len(self.bodies)
+            self.bodies.append(body)
+            ids.append(body.id)
+        self.pos = np.vstack([self.pos, pos])
+        self.vel = np.vstack([self.vel, vel])
+        self.invalidate()
+        return ids
+
     def remove(self, body_id: int) -> Body:
         row = self.index_of(body_id)
         body = self.bodies.pop(row)
@@ -40,6 +62,33 @@ class World:
                 child.parent_id = body.parent_id
         self.invalidate()
         return body
+
+    def copy(self, drop: Iterable[int] = ()) -> "World":
+        """Deep copy keeping ids, _next_id and time; omit the `drop` ids in one pass.
+
+        Children of a dropped body are re-parented as remove() does.
+        """
+        dropped = set(drop)
+        out = World()
+        out.time = self.time
+        out._next_id = self._next_id
+        keep = [row for row, b in enumerate(self.bodies) if b.id not in dropped]
+        parents = {b.id: b.parent_id for b in self.bodies}
+        for row in keep:
+            b = self.bodies[row]
+            parent = b.parent_id
+            while parent in dropped:
+                parent = parents[parent]
+            out.bodies.append(replace(
+                b,
+                parent_id=parent,
+                engine=replace(b.engine) if b.engine is not None else None,
+                maneuvers=list(b.maneuvers),
+            ))
+        out.pos = self.pos[keep].copy()
+        out.vel = self.vel[keep].copy()
+        out._index = {b.id: i for i, b in enumerate(out.bodies)}
+        return out
 
     def index_of(self, body_id: int) -> int:
         return self._index[body_id]
@@ -79,6 +128,7 @@ class World:
         """Drop cached arrays. Call after editing Body fields or pos/vel by hand."""
         self._arrays.clear()
         self.acc_cache = None
+        self.edits += 1
 
     def _cached(self, key: str, build) -> np.ndarray:
         if key not in self._arrays:

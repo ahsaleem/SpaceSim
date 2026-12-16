@@ -8,6 +8,7 @@ from imgui_bundle import imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, panels, session
 from spacesim.app.hierarchy_view import focus_choices
+from spacesim.app.prediction_view import displayed_path, prediction_markers
 from spacesim.app.state import AppState, Pending
 from spacesim.render.renderer import Renderer
 
@@ -53,6 +54,7 @@ class Viewport:
             state.selected_id,
             state.trails,
             state.ghost,
+            displayed_path(state),
         )
         if tex is None:
             return
@@ -63,6 +65,7 @@ class Viewport:
         )
         if state.options.show_labels:
             self._labels(state, top_left.x, top_left.y, w, h)
+        self._prediction_labels(state, top_left.x, top_left.y, w, h)
         self._focus_combo(state, top_left)
 
     def _over_combo(self) -> bool:
@@ -166,3 +169,11 @@ class Viewport:
         dx, dy = LABEL_OFFSET_PX
         for name, x, y in commands.label_positions(state, self.renderer.last_draw, w, h):
             draw.add_text(imgui.ImVec2(left + x + dx, top + y + dy), color, name)
+
+    def _prediction_labels(self, state: AppState, left: float, top: float, w: int, h: int) -> None:
+        """Node, apsis and encounter labels: part of the plan, so shown even with Labels off."""
+        draw = imgui.get_window_draw_list()
+        color = imgui.get_color_u32(imgui.ImVec4(*LABEL_COLOR))
+        dx, dy = LABEL_OFFSET_PX
+        for text, x, y in prediction_markers(state, w, h):
+            draw.add_text(imgui.ImVec2(left + x + dx, top + y + dy), color, text)

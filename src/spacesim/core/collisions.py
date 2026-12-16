@@ -16,6 +16,10 @@ class CollisionEvent:
     absorber_name: str
     absorbed_name: str
 
+    @property
+    def text(self) -> str:
+        return f"{self.absorbed_name} collided with {self.absorber_name}"
+
 
 def _overlapping_pairs(world: World) -> list[tuple[float, int, int]]:
     """(distance, id_a, id_b) for each overlapping pair with at least one massive body."""

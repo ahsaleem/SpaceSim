@@ -1,11 +1,15 @@
 """Simulation clock: decouples simulated time from real (frame) time via capped substeps."""
 
+import math
 import time
+from collections.abc import Callable
 
 import numpy as np
 
-from spacesim.core.collisions import CollisionEvent, resolve_collisions
+from spacesim.core.collisions import resolve_collisions
+from spacesim.core.events import Event
 from spacesim.core.integrators import leapfrog
+from spacesim.core.maneuvers import apply_burn
 from spacesim.core.units import G
 from spacesim.core.world import World
 
@@ -36,6 +40,7 @@ class Simulation:
         max_substeps: int = 500,
         softening: float = 0.0,
         eta: float = 0.05,
+        pause_before_burn: bool = False,
     ) -> None:
         if not max_dt > 0:
             raise ValueError(f"max_dt must be > 0, got {max_dt}")
@@ -48,9 +53,11 @@ class Simulation:
         self.eta = eta  # substep <= eta * encounter timescale: resolves close flybys
         self.time_warp: float = 1.0
         self.paused: bool = False
-        self.events: list[CollisionEvent] = []
+        self.pause_before_burn: bool = pause_before_burn
+        self.events: list[Event] = []
         self.warp_limited: bool = False
         self.effective_warp: float = 0.0
+        self._burn_pause_hit = False  # stopped before a burn; the next run_until fires it first
 
     def step(self, dt: float) -> None:
         leapfrog(self.world, dt, self.softening)
@@ -90,17 +97,83 @@ class Simulation:
         if self.paused or want <= 0.0:
             self.effective_warp = 0.0
             return 0
+        t0 = self.world.time
+        n = self.run_until(t0 + want, self.max_substeps, wall_budget)
+        remaining = t0 + want - self.world.time
+        self.warp_limited = remaining > want * 1e-9 and not self._burn_pause_hit
+        self.effective_warp = (want - max(remaining, 0.0)) / real_seconds
+        return n
+
+    def next_node_time(self) -> float:
+        """Time of the earliest manoeuvre node on any body; inf if there are none."""
+        return min((b.maneuvers[0].time for b in self.world.bodies if b.maneuvers), default=math.inf)
+
+    def _fire_due(self) -> bool:
+        """Fire every node with time <= world.time, ordered by (time, body row, list order).
+
+        Returns True instead of firing when pause_before_burn stops the run here.
+        """
+        w = self.world
+        resuming, self._burn_pause_hit = self._burn_pause_hit, False
+        while True:
+            due = [
+                (b.maneuvers[0].time, row)
+                for row, b in enumerate(w.bodies)
+                if b.maneuvers and b.maneuvers[0].time <= w.time
+            ]
+            if not due:
+                return False
+            if self.pause_before_burn and not resuming:
+                self.paused = True
+                self._burn_pause_hit = True
+                return True
+            body = w.bodies[min(due)[1]]
+            m = body.maneuvers.pop(0)
+            self.events.append(apply_burn(w, body.id, m.prograde, m.normal, m.radial))
+
+    def run_until(
+        self,
+        t_end: float,
+        max_steps: int,
+        wall_budget: float | None = None,
+        on_step: Callable[[], None] | None = None,
+    ) -> int:
+        """Step until world.time == t_end, max_steps or wall_budget; return the steps taken.
+
+        Manoeuvre nodes fire exactly at their time: a step is clamped to land on the next node
+        (overriding next_dt's minimum step), and due nodes fire before the next step. With
+        pause_before_burn the run stops at the node time, before firing, and sets paused.
+        """
+        w = self.world
         started = time.perf_counter()
-        remaining, n = want, 0
-        while remaining > want * 1e-12 and n < self.max_substeps:
+        tol = max(t_end - w.time, 0.0) * 1e-12
+        n = 0
+        if self._fire_due():
+            return n
+        while t_end - w.time > tol and n < max_steps:
+            remaining = t_end - w.time
             dt = self.next_dt(remaining)
+            node_t = self.next_node_time()
+            clamped = False
+            if node_t - w.time <= dt:
+                if node_t - w.time <= 4 * math.ulp(max(1.0, abs(w.time))):
+                    w.time = node_t  # never take a zero-length step: fire instead
+                    if self._fire_due():
+                        return n
+                    continue
+                dt, clamped = node_t - w.time, True
             self.step(dt)
-            remaining -= dt
             n += 1
+            if clamped:
+                w.time = node_t
+                if self._fire_due():
+                    return n
+            if on_step is not None:
+                on_step()
             if wall_budget is not None and time.perf_counter() - started >= wall_budget:
                 break
-        self.warp_limited = remaining > want * 1e-9
-        self.effective_warp = (want - max(remaining, 0.0)) / real_seconds
+        if 0.0 < t_end - w.time <= tol:
+            w.time = t_end
         return n
 
     def total_energy(self) -> float:

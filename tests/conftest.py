@@ -40,3 +40,30 @@ def _gl_available() -> bool:
 def _skip_without_gl(request: pytest.FixtureRequest) -> None:
     if request.node.get_closest_marker("gl") and not request.getfixturevalue("_gl_available"):
         pytest.skip("no OpenGL context available")
+
+
+class FakeClock:
+    """A stand-in for the `time` module that advances `tick` seconds per perf_counter() call."""
+
+    def __init__(self, tick: float) -> None:
+        self.tick = tick
+        self.now = 0.0
+
+    def perf_counter(self) -> float:
+        self.now += self.tick
+        return self.now
+
+
+@pytest.fixture
+def fake_clock(monkeypatch: pytest.MonkeyPatch):
+    """install(tick) replaces `time` in the modules that budget wall-clock work."""
+    from spacesim.app import prediction_view
+    from spacesim.core import prediction, simulation
+
+    def install(tick: float) -> FakeClock:
+        clock = FakeClock(tick)
+        for module in (prediction, simulation, prediction_view):
+            monkeypatch.setattr(module, "time", clock)
+        return clock
+
+    return install

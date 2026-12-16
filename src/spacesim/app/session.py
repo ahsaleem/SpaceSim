@@ -89,7 +89,12 @@ def _ids(world: World) -> set[int]:
 
 
 def apply_settings(
-    state: AppState, name: str, max_dt: float, max_substeps: int, start_paused: bool
+    state: AppState,
+    name: str,
+    max_dt: float,
+    max_substeps: int,
+    start_paused: bool,
+    pause_before_burn: bool,
 ) -> None:
     """Apply the Settings dialog. Raises ValueError naming the field; on error nothing changes."""
     name = name.strip()
@@ -103,6 +108,7 @@ def apply_settings(
     state.scenario.name = name
     sim.max_dt = max_dt
     sim.max_substeps = max_substeps
+    sim.pause_before_burn = pause_before_burn
     state.scenario.start_paused = start_paused
     state.mark_dirty()
 

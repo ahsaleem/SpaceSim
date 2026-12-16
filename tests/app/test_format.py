@@ -48,3 +48,10 @@ def test_sim_clock_shows_utc_date_with_an_epoch_else_elapsed_time():
     assert sim_clock(epoch, 0.0) == "2000-01-01 12:00:00 UTC"
     assert sim_clock(epoch, 86400.0 + 61.0) == "2000-01-02 12:01:01 UTC"
     assert sim_clock(None, 3 * DAY) == "T+ 3 d 00:00:00"
+
+
+def test_format_countdown():
+    from spacesim.app.format import format_countdown
+
+    assert format_countdown(720) == "T-00:12:00"
+    assert format_countdown(-5) == "T+00:00:05"

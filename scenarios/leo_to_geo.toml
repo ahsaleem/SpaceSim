@@ -1,0 +1,33 @@
+name = "LEO to GEO"
+description = "A transfer stage in low Earth orbit with a two-burn Hohmann transfer to geostationary orbit planned. Select Transfer Stage to see its plan."
+max_dt = "10 s"
+start_paused = true
+
+[[body]]
+name = "Earth"
+kind = "planet"
+mass = "5.9722e24 kg"
+radius = "6371 km"
+texture = "earth_day.jpg"
+rotation_period = "86164 s"
+color = [0.3, 0.5, 1.0]
+
+# 7000 km circular orbit. Hohmann transfer to 42164 km: burn 1 at 10 min raises the apoapsis to GEO,
+# burn 2 half a transfer orbit later (19178.1 s) circularises there.
+[[body]]
+name = "Transfer Stage"
+kind = "satellite"
+parent = "Earth"
+mass = "1000 kg"
+radius = "3 m"
+color = [1.0, 0.6, 0.2]
+orbit = { a = "7000 km" }
+engine = { isp = "320 s", propellant = "800 kg" }
+
+[[body.maneuver]]
+time = "600 s"
+prograde = 2336.8
+
+[[body.maneuver]]
+time = "19778.1 s"
+prograde = 1433.9

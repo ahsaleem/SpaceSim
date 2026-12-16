@@ -42,3 +42,10 @@ core  <-  render  <-  app
    `BodyKind.STAR` and `BodyKind.BLACK_HOLE`). Shaders live in `src/spacesim/render/shaders/`.
 4. Add the kind to the list in the README's scenario section, and add a test (a scenario round trip in
    `tests/core/test_scenario.py` is a good model).
+
+## Adding a scenario
+
+Put a TOML file in `scenarios/`: `tests/core/test_scenario.py` runs every bundled scenario. If the
+scenario has behaviour to check (like `leo_to_geo.toml`, whose two burns must end in GEO), add a test
+that loads it and runs it with `Simulation.run_until`. Engines and `[[body.maneuver]]` nodes are
+allowed only on satellites and asteroids. Keep GUI runs to `spacesim --frames 300` or fewer, without input.
