@@ -9,6 +9,8 @@ from pathlib import Path
 import moderngl
 from PIL import Image
 
+from spacesim.paths import TEXTURE_DIR
+
 log = logging.getLogger(__name__)
 
 # Largest texture edge we upload. earth_night.jpg is 13500 px wide (~370 MB with mipmaps and
@@ -48,7 +50,7 @@ class TextureCache:
     def __init__(self, ctx: moderngl.Context, search_dirs: list[Path] | None = None) -> None:
         self.ctx = ctx
         self.search_dirs = (
-            list(search_dirs) if search_dirs is not None else [Path("assets/textures")]
+            list(search_dirs) if search_dirs is not None else [TEXTURE_DIR]
         )
         self._cache: dict[str, moderngl.Texture | None] = {}
 

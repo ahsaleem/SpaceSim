@@ -12,11 +12,12 @@ from spacesim.app import commands, panels
 from spacesim.app.state import AppState
 from spacesim.app.viewport import Viewport
 from spacesim.core.scenario import load_scenario
+from spacesim.paths import SCENARIO_DIR
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import Renderer, RenderOptions
 from spacesim.render.trails import Trails
 
-DEFAULT_SCENARIO = "scenarios/earth_moon.toml"
+DEFAULT_SCENARIO = SCENARIO_DIR / "earth_moon.toml"
 
 INITIAL_TIME_WARP = 1e3  # one of commands.WARP_STEPS
 SIM_WALL_BUDGET = 0.008  # s of CPU per frame for the integrator
@@ -50,7 +51,7 @@ def _docking_params(state: AppState, viewport_gui) -> hello_imgui.DockingParams:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="spacesim", description="SpaceSim 3D viewer")
-    parser.add_argument("scenario", nargs="?", default=DEFAULT_SCENARIO)
+    parser.add_argument("scenario", nargs="?", default=str(DEFAULT_SCENARIO))
     parser.add_argument("--frames", type=int, default=None, help="exit after N frames")
     args = parser.parse_args(argv)
 

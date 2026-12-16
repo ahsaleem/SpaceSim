@@ -8,12 +8,13 @@ from imgui_bundle import portable_file_dialogs as pfd
 
 from spacesim.app import commands
 from spacesim.app.state import AppState
+from spacesim.paths import SCENARIO_DIR
 
 TOML_FILTERS = ["Scenario files (*.toml)", "*.toml", "All files", "*"]
 
 
 def _start_dir(state: AppState) -> str:
-    return str(state.scenario_path.parent) if state.scenario_path else "scenarios"
+    return str(state.scenario_path.parent) if state.scenario_path else str(SCENARIO_DIR)
 
 
 def open_dialog(state: AppState) -> None:
