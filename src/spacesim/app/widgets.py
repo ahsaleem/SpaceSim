@@ -139,7 +139,7 @@ def _canvas(draft: OrbitDraft, view: PreviewView, st: dict) -> bool:
     body = op.body_px(draft, view)
     draw.add_line(at(peri), at(apo), _COL_AXIS)
     outline = [at(p) for p in op.ellipse_px(draft, view)]
-    draw.add_polyline(outline, _COL_ORBIT, imgui.ImDrawFlags_.closed, 1.5)
+    draw.add_polyline(outline, _COL_ORBIT, 1.5, imgui.ImDrawFlags_.closed.value)
     draw.add_circle_filled(at(focus), op.parent_radius_px(draft, view), _COL_PARENT)
     for pos, col in ((peri, _COL_PERI), (apo, _COL_APO)):
         draw.add_circle_filled(at(pos), 5.0, col)

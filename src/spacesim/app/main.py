@@ -8,7 +8,7 @@ from pathlib import Path
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import commands, panels
+from spacesim.app import add_body_dialog, commands, panels
 from spacesim.app.state import AppState
 from spacesim.app.viewport import Viewport
 from spacesim.core.scenario import load_scenario
@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         gl["viewport"] = Viewport(Renderer(moderngl.create_context()))
 
     def per_frame() -> None:
-        panels.add_body_modal(state)
+        add_body_dialog.draw(state)
         sim = state.scenario.simulation
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         state.trails.record(sim.world)

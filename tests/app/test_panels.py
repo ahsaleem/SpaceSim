@@ -43,13 +43,3 @@ def test_edit_buffer_is_stale_after_scenario_change():
     assert not panels.buffer_is_stale(s, body.id)
     s.scenario = _state().scenario  # same body ids, new world
     assert panels.buffer_is_stale(s, body.id)
-
-
-def test_default_parent_skips_light_bodies():
-    s = _state()
-    world = s.scenario.simulation.world
-    massive = [b.id for b in world.bodies if b.is_massive]
-    s.selected_id = world.find("ISS").id
-    assert massive[panels.default_parent(s, massive)] == world.find("Earth").id
-    s.selected_id = world.find("Moon").id
-    assert massive[panels.default_parent(s, massive)] == world.find("Moon").id

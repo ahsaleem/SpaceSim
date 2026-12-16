@@ -127,6 +127,25 @@ def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -
     return body_id
 
 
+def add_body_free(state: AppState, body: Body, pos_rel, vel_rel) -> int:
+    """Add `body` with no parent, offset from the camera target's current state (origin if none)."""
+    world = _world(state)
+    pos = np.asarray(pos_rel, dtype=np.float64)
+    vel = np.asarray(vel_rel, dtype=np.float64)
+    tid = state.camera.target_id
+    if tid in _ids(world):
+        row = world.index_of(tid)
+        pos = world.pos[row] + pos
+        vel = world.vel[row] + vel
+    body.parent_id = None
+    body_id = world.add(body, pos, vel)
+    world.invalidate()
+    state.selected_id = body_id
+    state.mark_dirty()
+    state.status = f"Added {body.name}"
+    return body_id
+
+
 def apply_elements(state: AppState, body_id: int, el: OrbitalElements) -> None:
     """Re-place an existing body on `el` around its parent, using the parent's current state."""
     body = _world(state).get(body_id)

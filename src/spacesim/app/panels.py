@@ -6,12 +6,12 @@ import math
 
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import commands, dialogs
+from spacesim.app import add_body_dialog, commands, dialogs
 from spacesim.app.format import format_distance, format_duration
 from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR
-from spacesim.core.bodies import Body, BodyKind
-from spacesim.core.hierarchy import find_primary, osculating_elements
+from spacesim.core.bodies import Body
+from spacesim.core.hierarchy import osculating_elements
 from spacesim.core.kepler import OrbitalElements
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
@@ -208,100 +208,6 @@ def status_bar(state: AppState) -> None:
     imgui.text(state.status)
 
 
-ADD_POPUP = "Add body"
-DEFAULT_NEW_COLOR = (1.0, 1.0, 1.0)
-_KINDS = list(BodyKind)
-_add: dict = {"open": False}
-
-
-def request_add_body() -> None:
-    """Ask for the Add body modal to open (it opens from add_body_modal, in its own ID scope)."""
-    _add["open"] = True
-
-
-def default_parent(state: AppState, massive_ids: list[int]) -> int:
-    """Index into `massive_ids`: the selection if massive, else its primary, else the focus."""
-    world = state.scenario.simulation.world
-    sel = state.selected_id
-    candidates = []
-    if sel is not None and sel in {b.id for b in world.bodies}:
-        candidates += [sel, find_primary(world, sel)]
-    candidates.append(state.camera.target_id)
-    for cand in candidates:
-        if cand in massive_ids:
-            return massive_ids.index(cand)
-    return 0
-
-
-def _reset_add(state: AppState) -> None:
-    world = state.scenario.simulation.world
-    massive = [b.id for b in world.bodies if b.is_massive]
-    _add.update(
-        name="",
-        kind=_KINDS.index(BodyKind.SATELLITE),
-        mass="1000 kg",
-        radius="1 m",
-        parent_row=default_parent(state, massive),
-        fields=["7000 km", "0", "0 deg", "0 deg", "0 deg", "0 deg"],
-        error="",
-    )
-
-
-def _build_body(state: AppState, parent_id: int) -> tuple[Body, OrbitalElements]:
-    """Parse the modal's fields; raises ValueError with a readable message."""
-    name = _add["name"].strip()
-    if not name:
-        raise ValueError("name: required")
-    if state.scenario.simulation.world.find(name) is not None:
-        raise ValueError(f"name: '{name}' is already used")
-    try:
-        mass = parse_quantity(_add["mass"], "kg")
-        radius = parse_quantity(_add["radius"], "m")
-    except ValueError as err:
-        raise ValueError(f"mass/radius: {err}") from None
-    body = Body(name, _KINDS[_add["kind"]], mass, radius, color=DEFAULT_NEW_COLOR)
-    return body, parse_elements(_add["fields"])
-
-
-def add_body_modal(state: AppState) -> None:
-    """Draw the Add body modal. Call once per frame from the top level of the GUI."""
-    if _add["open"]:
-        _add["open"] = False
-        _reset_add(state)
-        imgui.open_popup(ADD_POPUP)
-    opened, _ = imgui.begin_popup_modal(ADD_POPUP, None, imgui.WindowFlags_.always_auto_resize)
-    if not opened:
-        return
-    world = state.scenario.simulation.world
-    massive = [b for b in world.bodies if b.is_massive]
-    if not massive:
-        imgui.text("There is no star, planet, moon or black hole to orbit.")
-    else:
-        _, _add["name"] = imgui.input_text("Name", _add["name"])
-        _, _add["kind"] = imgui.combo("Kind", _add["kind"], [str(k) for k in _KINDS])
-        _, _add["mass"] = imgui.input_text("Mass", _add["mass"])
-        _, _add["radius"] = imgui.input_text("Radius", _add["radius"])
-        names = [b.name for b in massive]
-        _add["parent_row"] = min(_add["parent_row"], len(names) - 1)
-        _, _add["parent_row"] = imgui.combo("Parent", _add["parent_row"], names)
-        for k, (label, _) in enumerate(ELEMENT_FIELDS):
-            _, _add["fields"][k] = imgui.input_text(f"{label}##add", _add["fields"][k])
-        if _add["error"]:
-            imgui.text_colored(ERROR_COLOR, _add["error"])
-        if imgui.button("Add"):
-            try:
-                parent = massive[_add["parent_row"]]
-                body, el = _build_body(state, parent.id)
-                commands.add_body(state, body, parent.id, el)
-                imgui.close_current_popup()
-            except ValueError as err:
-                _add["error"] = str(err)
-        imgui.same_line()
-    if imgui.button("Cancel"):
-        imgui.close_current_popup()
-    imgui.end_popup()
-
-
 def menu_bar(state: AppState) -> None:
     if imgui.begin_menu("File"):
         if imgui.menu_item("Open...", "Ctrl+O", False)[0]:
@@ -316,7 +222,7 @@ def menu_bar(state: AppState) -> None:
         imgui.end_menu()
     if imgui.begin_menu("Edit"):
         if imgui.menu_item("Add body...", "", False)[0]:
-            request_add_body()
+            add_body_dialog.request_open(state)
         imgui.end_menu()
     if imgui.begin_menu("View"):
         opts = state.options

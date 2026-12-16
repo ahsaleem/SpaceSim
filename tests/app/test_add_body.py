@@ -1,0 +1,172 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from spacesim.app import commands
+from spacesim.app.add_body import (
+    KIND_DEFAULTS,
+    MASS_UNITS,
+    RADIUS_UNITS,
+    AddBodyDraft,
+    default_parent,
+    parse_amount,
+)
+from spacesim.app.state import AppState
+from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.hierarchy import osculating_elements
+from spacesim.core.scenario import Scenario
+from spacesim.core.simulation import Simulation
+from spacesim.core.units import AU, M_EARTH, M_MOON, M_SUN
+from spacesim.core.world import World
+from spacesim.render.camera import OrbitCamera
+from spacesim.render.renderer import RenderOptions
+from spacesim.render.trails import Trails
+
+
+def _state_for(world: World) -> AppState:
+    sc = Scenario(name="t", description="", simulation=Simulation(world))
+    return AppState(sc, Path("t.toml"), OrbitCamera(), RenderOptions(), Trails())
+
+
+def _empty_state() -> AppState:
+    return _state_for(World())
+
+
+@pytest.fixture
+def s(sun_earth_moon_iss):
+    return _state_for(sun_earth_moon_iss)
+
+
+def _id(s, name):
+    return s.scenario.simulation.world.find(name).id
+
+
+def test_kind_defaults_values():
+    assert KIND_DEFAULTS[BodyKind.PLANET].mass == M_EARTH
+    assert KIND_DEFAULTS[BodyKind.MOON].radius == 1.7374e6
+    assert KIND_DEFAULTS[BodyKind.SATELLITE].mass == 1000
+    assert KIND_DEFAULTS[BodyKind.ASTEROID].radius == 5e3
+    assert KIND_DEFAULTS[BodyKind.STAR].mass == M_SUN
+    assert KIND_DEFAULTS[BodyKind.BLACK_HOLE].mass == 10 * M_SUN
+    assert KIND_DEFAULTS[BodyKind.BLACK_HOLE].radius == 0
+    assert MASS_UNITS["Moon masses"] == M_MOON and RADIUS_UNITS["km"] == 1e3
+
+
+def test_planet_defaults_go_around_the_sun_outside_existing_children(s):
+    world = s.scenario.simulation.world
+    d = AddBodyDraft.new(s, BodyKind.PLANET)
+    assert d.parent_id == _id(s, "Sun")
+    earth = _id(s, "Earth")
+    _, el = osculating_elements(world, earth)
+    assert d.orbit.a == pytest.approx(1.5 * el.apoapsis, rel=1e-6)
+    assert d.orbit.e == 0
+
+
+def test_planet_around_childless_star_uses_one_au():
+    w = World()
+    w.add(Body("Sun", "star", M_SUN, 6.957e8), [0, 0, 0], [0, 0, 0])
+    d = AddBodyDraft.new(_state_for(w), BodyKind.PLANET)
+    assert d.orbit.a == pytest.approx(AU)
+
+
+def test_moon_defaults_to_selected_planet(s):
+    s.selected_id = _id(s, "Earth")
+    assert default_parent(s.scenario.simulation.world, BodyKind.MOON, s.selected_id) == _id(
+        s, "Earth"
+    )
+    d = AddBodyDraft.new(s, BodyKind.MOON)
+    assert d.parent_id == _id(s, "Earth")
+    assert d.orbit.a >= 1.5 * 3.844e8 * 0.99  # outside the existing Moon
+
+
+def test_moon_without_planet_selection_takes_first_planet(s):
+    s.selected_id = _id(s, "Sun")
+    assert default_parent(s.scenario.simulation.world, BodyKind.MOON, s.selected_id) == _id(
+        s, "Earth"
+    )
+
+
+def test_satellite_defaults_to_400km(s):
+    s.selected_id = _id(s, "Earth")
+    d = AddBodyDraft.new(s, BodyKind.SATELLITE)
+    assert d.parent_id == _id(s, "Earth")
+    assert d.orbit.a == pytest.approx(6.371e6 + 400e3)
+
+
+def test_satellite_ignores_light_selection(s):
+    world = s.scenario.simulation.world
+    assert default_parent(world, BodyKind.SATELLITE, _id(s, "ISS")) == _id(s, "Earth")
+
+
+def test_asteroid_defaults_to_belt(s):
+    d = AddBodyDraft.new(s, BodyKind.ASTEROID)
+    assert d.parent_id == _id(s, "Sun")
+    assert d.orbit.a == pytest.approx(2.7 * AU)
+
+
+def test_star_and_black_hole_have_no_parent(s):
+    for kind in (BodyKind.STAR, BodyKind.BLACK_HOLE):
+        d = AddBodyDraft.new(s, kind)
+        assert d.parent_id is None and d.orbit is None
+
+
+def test_switching_kind_refills_defaults_and_names_uniquely(s):
+    d = AddBodyDraft.new(s, BodyKind.PLANET)
+    assert d.name == "Planet" and d.mass == M_EARTH
+    commands.add_body(s, d.build_body(), d.parent_id, d.orbit.elements())
+    d.set_kind(s, BodyKind.PLANET)
+    assert d.name == "Planet 2"
+    d.set_kind(s, BodyKind.SATELLITE)
+    assert d.name == "Satellite" and d.mass == 1000 and d.radius == 5
+
+
+def test_empty_world_only_free_placement():
+    s = _empty_state()
+    d = AddBodyDraft.new(s, BodyKind.PLANET)
+    assert d.parent_id is None and d.orbit is None
+
+
+def test_set_parent_builds_or_drops_orbit(s):
+    d = AddBodyDraft.new(s, BodyKind.STAR)
+    d.set_parent(s, _id(s, "Earth"))
+    assert d.orbit is not None and d.orbit.parent_id == _id(s, "Earth")
+    d.set_parent(s, None)
+    assert d.orbit is None
+
+
+def test_parse_amount():
+    assert parse_amount("2", MASS_UNITS, "Moon masses", "kg") == 2 * M_MOON
+    assert parse_amount("3 kg", MASS_UNITS, "Moon masses", "kg") == 3
+    with pytest.raises(ValueError):
+        parse_amount("abc", MASS_UNITS, "kg", "kg")
+
+
+def test_add_body_free_places_relative_to_camera_target(s):
+    world = s.scenario.simulation.world
+    earth = _id(s, "Earth")
+    commands.focus(s, earth)
+    row = world.index_of(earth)
+    bid = commands.add_body_free(
+        s, Body("Rock", "asteroid", 1e15, 5e3), np.array([1e7, 0, 0]), np.array([0, 100.0, 0])
+    )
+    r = world.index_of(bid)
+    assert np.allclose(world.pos[r], world.pos[row] + [1e7, 0, 0])
+    assert np.allclose(world.vel[r], world.vel[row] + [0, 100.0, 0])
+    assert world.get(bid).parent_id is None
+
+
+def test_add_body_free_without_target_uses_origin():
+    s = _empty_state()
+    bid = commands.add_body_free(s, Body("A", "planet", M_EARTH, 6e6), [5.0, 0, 0], [0, 1.0, 0])
+    w = s.scenario.simulation.world
+    assert np.allclose(w.pos[w.index_of(bid)], [5.0, 0, 0])
+
+
+def test_add_marks_dirty_and_selects_without_moving_camera(s):
+    commands.focus(s, _id(s, "Earth"))
+    cam = (s.camera.target_id, s.camera.distance)
+    s.dirty = False
+    bid = commands.add_body_free(s, Body("Rock", "asteroid", 1e15, 5e3), [1e7, 0, 0], [0, 0, 0])
+    assert s.dirty and s.selected_id == bid
+    assert (s.camera.target_id, s.camera.distance) == cam
