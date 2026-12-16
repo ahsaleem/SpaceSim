@@ -317,3 +317,43 @@ def test_stale_fetch_generation_is_ignored():
     assert fetch_outcome((3, "ok", "text"), 3) == ("ok", "text")
     assert fetch_outcome((2, "ok", "text"), 3) is None
     assert fetch_outcome(None, 3) is None
+
+
+def test_result_slot_keeps_newest_generation():
+    slot = tle_import.ResultSlot()
+    owner = object()
+    assert slot.post(owner, 2, "new")
+    assert not slot.post(owner, 1, "old")  # a stale worker finishing late
+    assert slot.take(owner) == (2, "new")
+    assert slot.take(owner) is None
+
+
+def test_result_slot_newer_replaces_older_and_ignores_other_owner():
+    slot = tle_import.ResultSlot()
+    a, b = object(), object()
+    assert slot.post(a, 1, "x") and slot.post(a, 3, "y")
+    assert slot.take(b) is None  # another dialog open's result is not ours
+    assert slot.take(a) == (3, "y")
+
+
+def test_failing_parse_worker_still_resolves_checking(monkeypatch):
+    import time
+
+    from spacesim.app import tle_dialog
+
+    def boom(text):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(tle_dialog, "parse_tle_text", boom)
+    parser = tle_import.ParseState()
+    gen = parser.update("abc", 0.0, immediate=True)
+    tle_dialog._start_parse(parser, gen, "abc")
+    done = None
+    for _ in range(200):
+        done = tle_dialog._parse_slot.take(parser)
+        if done is not None:
+            break
+        time.sleep(0.01)
+    assert done is not None
+    assert parser.accept(*done)
+    assert not parser.busy and "boom" in parser.result()[1][0]

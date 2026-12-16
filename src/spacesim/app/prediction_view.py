@@ -64,6 +64,7 @@ def _has(world, body_id: int) -> bool:
 def update_prediction(state: AppState, now: float, slice_s: float = PREDICTION_SLICE) -> None:
     """Start, restart, drop or advance the selected craft's prediction by one slice."""
     started = time.perf_counter()
+    state.sync_burn_draft()
     sim = state.scenario.simulation
     world = sim.world
     body = _craft(state)
@@ -162,15 +163,19 @@ def _marker_text(path, m, nodes, radius: float, now: float) -> str | None:
 
 def _near_circular(path, m, nodes) -> bool:
     """True if the apsides of the segment `m` is in are too close in distance to mean anything."""
-    seg = sum(1 for n in nodes if n.time < m.time)
     same = [
         a for a in path.markers
-        if a.kind in (MarkerKind.PERIAPSIS, MarkerKind.APOAPSIS)
-        and sum(1 for n in nodes if n.time < a.time) == seg
+        if a.kind in (MarkerKind.PERIAPSIS, MarkerKind.APOAPSIS) and a.segment == m.segment
     ]
     pe = [float(np.linalg.norm(a.offset)) for a in same if a.kind is MarkerKind.PERIAPSIS]
     ap = [float(np.linalg.norm(a.offset)) for a in same if a.kind is MarkerKind.APOAPSIS]
-    if not pe or not ap:
-        return False
-    lo, hi = min(pe), max(ap)
+    if pe and ap:
+        lo, hi = min(pe), max(ap)
+    else:  # one apsis only (for example at a burn): judge by the segment's own samples
+        radii = [
+            float(np.linalg.norm(o)) for o, s in zip(path.offsets, path.segment) if s == m.segment
+        ]
+        if not radii:
+            return False
+        lo, hi = min(radii), max(radii)
     return hi + lo > 0 and (hi - lo) / (hi + lo) < CIRCULAR_SPREAD

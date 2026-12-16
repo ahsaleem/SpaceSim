@@ -538,3 +538,20 @@ def test_set_node_dv_targets_same_node_after_insert(state):
     commands.set_node_dv(state, iss.id, a, 7.0, 0.0, 0.0)
     assert iss.maneuvers[0] is b and b.prograde == 0.0
     assert iss.maneuvers[1].prograde == 7.0 and iss.maneuvers[1].time == a.time
+
+
+def test_burn_now_rejects_huge_delta_v(state):
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    with pytest.raises(ValueError, match="10,000 km/s"):
+        commands.burn_now(state, iss.id, 1e200, 0.0, 0.0)
+
+
+def test_node_dv_rejects_huge_delta_v(state):
+    from spacesim.core.maneuvers import NodeAt
+
+    iss = _iss(state)
+    commands.set_engine(state, iss.id, 300.0, 100.0)
+    commands.add_node(state, iss.id, NodeAt.IN, 600.0)
+    with pytest.raises(ValueError, match="10,000 km/s"):
+        commands.set_node_dv(state, iss.id, iss.maneuvers[0], 1e200, 0.0, 0.0)

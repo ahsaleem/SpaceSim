@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -196,3 +197,29 @@ class ParseState:
         if self.done is None or self.done[0] != self.target:
             return [], []
         return self.done[1], self.done[2]
+
+
+class ResultSlot:
+    """Where parse workers leave results for the draw thread; the newest generation wins."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._item: tuple | None = None  # (owner, generation, *payload)
+
+    def post(self, owner: object, generation: int, *payload) -> bool:
+        """Store a result unless a newer generation of the same owner is already waiting."""
+        with self._lock:
+            held = self._item
+            if held is not None and held[0] is owner and held[1] > generation:
+                return False
+            self._item = (owner, generation, *payload)
+            return True
+
+    def take(self, owner: object) -> tuple | None:
+        """The waiting result for `owner` as (generation, *payload), removing it."""
+        with self._lock:
+            held = self._item
+            if held is None or held[0] is not owner:
+                return None
+            self._item = None
+            return held[1:]

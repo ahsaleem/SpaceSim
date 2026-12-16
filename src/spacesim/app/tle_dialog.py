@@ -27,7 +27,7 @@ _generation = 0  # bumped on every open: a fetch from an earlier open is stale
 # (generation, "ok" | "error", text or message), replaced whole by the fetch thread
 _fetch_result: tuple[int, str, str] | None = None
 _fetching = False
-_parse_result: tuple | None = None  # (ParseState, generation, text, records, errors)
+_parse_slot = tle_import.ResultSlot()  # owner ParseState; payload (text, records, errors)
 
 
 def request_open() -> None:
@@ -106,21 +106,21 @@ def _start_parse(parser: tle_import.ParseState, generation: int, text: str) -> N
     """Parse on a daemon thread; the result lands in _parse_result in one assignment."""
 
     def work() -> None:
-        global _parse_result
-        records, errors = parse_tle_text(text)
-        _parse_result = (parser, generation, text, records, errors)
+        try:
+            records, errors = parse_tle_text(text)
+        except Exception as err:  # noqa: BLE001 - "Checking..." must always resolve
+            records, errors = [], [f"Could not read the text: {err}"]
+        _parse_slot.post(parser, generation, text, records, errors)
 
     threading.Thread(target=work, name="tle-parse", daemon=True).start()
 
 
 def _poll_parse(text: str) -> None:
     """Take a finished parse and start one when the debounce allows."""
-    global _parse_result
     parser: tle_import.ParseState = _dlg["parser"]
-    done = _parse_result
-    if done is not None and done[0] is parser:
-        _parse_result = None
-        parser.accept(*done[1:])
+    done = _parse_slot.take(parser)
+    if done is not None:
+        parser.accept(*done)
     generation = parser.update(text, time.perf_counter(), immediate=_dlg["tab"] != 0 or not text)
     if generation is not None:
         _start_parse(parser, generation, text)

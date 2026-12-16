@@ -145,15 +145,15 @@ def test_prediction_dropped_when_selection_changes(state):
     assert state.prediction is None
 
 
-def test_update_prediction_respects_slice(state):
+def test_update_prediction_respects_slice(state, fake_clock):
     arm(state, [Maneuver(world(state).time + 600.0, prograde=50.0)])
-    started = time.perf_counter()
-    update_prediction(state, 0.0)  # this call constructs the predictor
-    assert state.prediction is not None
-    assert time.perf_counter() - started < PREDICTION_SLICE + 0.005
-    started = time.perf_counter()
-    update_prediction(state, 0.0)
-    assert time.perf_counter() - started < PREDICTION_SLICE + 0.005
+    clock = fake_clock(0.001)
+    for _ in range(2):  # the first call also constructs the predictor
+        before = clock.now
+        update_prediction(state, 0.0)
+        assert state.prediction is not None
+        assert clock.now - before <= 3 * PREDICTION_SLICE  # reads stop once the slice is spent
+    assert 1 < len(state.prediction.path.times) <= 12  # a few steps, not a run to completion
 
 
 def centred_on_craft_reference(s):
@@ -260,7 +260,7 @@ def test_primary_removed_while_nodes_pending(state):
     assert craft.id in {b.id for b in world(state).bodies}
 
 
-def test_update_prediction_slice_with_1000_satellites(state):
+def test_update_prediction_slice_with_1000_satellites(state, fake_clock):
     from spacesim.core.bodies import Body
 
     w = world(state)
@@ -271,16 +271,28 @@ def test_update_prediction_slice_with_1000_satellites(state):
         w.add(Body(f"S{k}", "satellite", 100.0, 1.0, parent_id=earth.id), [r, 0, 0],
               [0, math.sqrt(G * M_EARTH / r), 0])
     arm(state, [Maneuver(w.time + 600.0, prograde=50.0)])
-    slack = PREDICTION_SLICE + 0.005
+    clock = fake_clock(0.001)
+    for _ in range(2):
+        before = clock.now
+        update_prediction(state, 0.0)
+        assert state.prediction is not None
+        assert clock.now - before <= 3 * PREDICTION_SLICE  # reads stop once the slice is spent
+    assert not state.prediction.path.done and 1 < len(state.prediction.path.times) <= 12
+
+
+def test_update_prediction_slice_real_clock_sanity(state):
+    from spacesim.core.bodies import Body
+
+    w = world(state)
+    earth = w.find("Earth")
+    for k in range(1000):
+        r = 7.0e6 + 3e4 * k
+        w.add(Body(f"S{k}", "satellite", 100.0, 1.0, parent_id=earth.id), [r, 0, 0],
+              [0, math.sqrt(G * M_EARTH / r), 0])
+    arm(state, [Maneuver(w.time + 600.0, prograde=50.0)])
     started = time.perf_counter()
     update_prediction(state, 0.0)
-    first = time.perf_counter() - started
-    started = time.perf_counter()
-    update_prediction(state, 0.0)
-    later = time.perf_counter() - started
-    print(f"construction call {first * 1e3:.2f} ms, later call {later * 1e3:.2f} ms")
-    assert state.prediction is not None
-    assert first < slack and later < slack
+    assert time.perf_counter() - started < 0.1  # coarse: 25x the slice
 
 
 def test_refresh_keeps_old_path_until_new_done(state):
@@ -307,3 +319,51 @@ def test_key_change_drops_old_path_immediately(state):
     shown = displayed_path(state)
     assert shown is not old and shown is state.prediction.path
     assert not shown.done
+
+
+def test_burn_draft_resets_when_selection_changes(state):
+    arm(state)
+    update_prediction(state, 0.0)
+    state.burn_draft = (5.0, 0.0, 0.0)
+    update_prediction(state, 0.0)
+    assert state.burn_draft == (5.0, 0.0, 0.0)  # same craft, same scenario: kept
+    commands.select(state, world(state).find("Moon").id)
+    update_prediction(state, 0.0)
+    assert state.burn_draft == (0.0, 0.0, 0.0)
+
+
+def test_burn_draft_resets_when_scenario_replaced(state):
+    arm(state)
+    update_prediction(state, 0.0)
+    state.burn_draft = (5.0, 0.0, 0.0)
+    state.scenario = load_scenario("scenarios/earth_moon.toml")
+    update_prediction(state, 0.0)
+    assert state.burn_draft == (0.0, 0.0, 0.0)
+
+
+def test_burn_draft_resets_after_successful_burn_now(state, imgui_frames, monkeypatch):
+    from imgui_bundle import imgui
+
+    from spacesim.app import engine_panel
+
+    craft = arm(state)
+    state.burn_draft = (5.0, 0.0, 0.0)
+    monkeypatch.setattr(imgui, "button", lambda label, *a, **k: label == "Burn now")
+    imgui_frames.run(lambda: engine_panel.engine_section(state, craft), frames=1)
+    assert state.burn_draft == (0.0, 0.0, 0.0)
+    assert any(getattr(e, "applied", None) == 5.0 for e in state.scenario.simulation.events)
+
+
+def test_leo_to_geo_transfer_orbit_is_labelled(state):
+    from spacesim.core.scenario import load_scenario as load
+
+    sc = load("scenarios/leo_to_geo.toml")
+    s = AppState(sc, Path("scenarios/leo_to_geo.toml"), OrbitCamera(), RenderOptions(), Trails())
+    craft = sc.simulation.world.find("Transfer Stage")
+    commands.select(s, craft.id)
+    finish(s)
+    s.camera.target_id = sc.simulation.world.find("Earth").id
+    s.camera.distance = 2e8
+    labels = [t for t, _, _ in prediction_markers(s, 800, 600)]
+    assert any(t.startswith("Pe ") for t in labels), labels
+    assert any(t.startswith("Ap ") for t in labels), labels

@@ -41,6 +41,7 @@ class AppState:
     prediction_key: tuple | None = None  # what it was predicted from; a change restarts it
     prediction_shown: PredictedPath | None = None  # last finished path, kept while a refresh runs
     prediction_started: float = 0.0  # real time (perf_counter) of its start
+    burn_draft_owner: tuple[int | None, int] | None = None  # (selected id, id(scenario)) it belongs to
     snapshot: str = ""  # scenario TOML text at the last clean point; "Reset to start" restores it
 
     def take_snapshot(self) -> None:
@@ -49,3 +50,11 @@ class AppState:
 
     def mark_dirty(self) -> None:
         self.dirty = True
+
+    def sync_burn_draft(self) -> None:
+        """Zero the Burn now draft when another craft is selected or another scenario installed."""
+        owner = (self.selected_id, id(self.scenario))
+        if owner != self.burn_draft_owner:
+            if self.burn_draft_owner is not None:  # first call: adopt the draft as it is
+                self.burn_draft = (0.0, 0.0, 0.0)
+            self.burn_draft_owner = owner

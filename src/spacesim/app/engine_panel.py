@@ -14,7 +14,7 @@ from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR
 from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body
 from spacesim.core.maneuvers import NodeAt, node_time, planned_delta_v
-from spacesim.core.propulsion import delta_v_remaining
+from spacesim.core.propulsion import check_dv_components, delta_v_remaining
 from spacesim.core.units import parse_quantity
 
 DEFAULT_ISP = 300.0  # s
@@ -91,6 +91,7 @@ def _burn_now(state: AppState, body: Body) -> None:
     for index, name in enumerate(("Prograde", "Normal", "Radial")):
 
         def commit(v: float, index: int = index) -> None:
+            check_dv_components(v)
             draft = list(state.burn_draft)
             draft[index] = v
             state.burn_draft = (draft[0], draft[1], draft[2])
@@ -99,6 +100,7 @@ def _burn_now(state: AppState, body: Body) -> None:
     if imgui.button("Burn now"):
         try:
             commands.burn_now(state, body.id, *state.burn_draft)
+            state.burn_draft = (0.0, 0.0, 0.0)  # the burn is done; do not predict it again
             _edits.setdefault((body.id, "burn_button"), {})["error"] = ""
         except ValueError as err:
             _edits[(body.id, "burn_button")] = {"error": str(err)}
@@ -115,6 +117,11 @@ def _node_problem(state: AppState, body: Body, at: NodeAt, duration_text: str) -
     except ValueError as err:
         return str(err)
     return ""
+
+
+def _add_node_now(state: AppState, body: Body, ui: dict) -> None:
+    duration = parse_quantity(ui["duration"], "s") if ui["at"] is NodeAt.IN else 0.0
+    commands.add_node(state, body.id, ui["at"], duration)
 
 
 def _add_node_row(state: AppState, body: Body) -> None:
@@ -139,9 +146,11 @@ def _add_node_row(state: AppState, body: Body) -> None:
     imgui.same_line()
     imgui.begin_disabled(bool(problem))
     if imgui.button("Add node"):
-        duration = parse_quantity(ui["duration"], "s") if ui["at"] is NodeAt.IN else 0.0
-        commands.add_node(state, body.id, ui["at"], duration)
+        _guarded(body.id, "add_node", partial(_add_node_now, state, body, ui))
     imgui.end_disabled()
+    error = _edits.get((body.id, "add_node"), {}).get("error", "")
+    if error and not problem:
+        imgui.text_colored(ERROR_COLOR, error)
     if problem:
         if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
             imgui.set_tooltip(problem)
@@ -170,7 +179,7 @@ def _node_rows(state: AppState, body: Body) -> None:
         if int(key[1].split(":")[1]) not in live:
             del _edits[key]  # the node fired, was removed or was replaced
     for node in list(body.maneuvers):
-        imgui.push_id(id(node))
+        imgui.push_id(str(id(node)))  # a Python id overflows imgui's int32 overload
         current = [node]  # the node as of now; a commit replaces it
         imgui.text(f"{format_countdown(node.time - world.time)}   |dv| {node.dv:.1f} m/s")
         imgui.text(_node_result(state, body, node))
@@ -219,7 +228,16 @@ def engine_section(state: AppState, body: Body) -> None:
     imgui.push_id("engine")
     if body.engine is None:
         if imgui.button("Add engine"):
-            commands.set_engine(state, body.id, DEFAULT_ISP, DEFAULT_PROPELLANT_FRACTION * body.mass)
+            _guarded(
+                body.id,
+                "add_engine",
+                partial(
+                    commands.set_engine, state, body.id, DEFAULT_ISP, DEFAULT_PROPELLANT_FRACTION * body.mass
+                ),
+            )
+        error = _edits.get((body.id, "add_engine"), {}).get("error", "")
+        if error:
+            imgui.text_colored(ERROR_COLOR, error)
         imgui.pop_id()
         return
     _engine_fields(state, body)
