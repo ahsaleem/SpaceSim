@@ -29,6 +29,8 @@ core  <-  render  <-  app
 - `spacesim.render` may import `core`, but never `imgui_bundle`. It only knows about ModernGL.
 - `spacesim.app` may import both. Keep logic that doesn't need imgui in `app/commands.py` so it can be
   unit-tested without a window.
+- After any hand edit of `world.pos`, `world.vel` or a `Body` field, call `world.invalidate()` so cached
+  derived data (hierarchy, orbits) is rebuilt.
 
 ## Adding a body kind
 

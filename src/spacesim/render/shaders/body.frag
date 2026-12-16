@@ -12,6 +12,7 @@ uniform bool u_has_night;
 uniform vec3 u_color;
 uniform int u_mode;            // 0 = lit, 1 = emissive (star), 2 = black hole
 uniform vec4 u_lights[4];      // view space; w = 1 point light (star), w = 0 direction
+uniform vec3 u_light_colors[4]; // colour x intensity per light
 uniform int u_light_count;
 uniform float u_ambient;
 uniform bool u_selected;
@@ -29,16 +30,16 @@ void main() {
     } else if (u_mode == 2) {
         col = vec3(0.0);
     } else {
-        float diffuse = 0.0;
+        vec3 diffuse = vec3(0.0);
         float ndl_max = -1.0;
         for (int i = 0; i < u_light_count; ++i) {
             vec3 L = u_lights[i].w > 0.5 ? normalize(u_lights[i].xyz - v_pos)
                                          : normalize(u_lights[i].xyz);
             float ndl = dot(N, L);
             ndl_max = max(ndl_max, ndl);
-            diffuse += max(ndl, 0.0);
+            diffuse += u_light_colors[i] * max(ndl, 0.0);
         }
-        col = base * (u_ambient + min(diffuse, 1.0));
+        col = base * (vec3(u_ambient) + diffuse);  // no cap: the framebuffer saturates
         if (u_has_night) {
             // == smoothstep(0.0, -0.2, ndl_max); GLSL leaves reversed edges undefined.
             float night = 1.0 - smoothstep(-0.2, 0.0, ndl_max);

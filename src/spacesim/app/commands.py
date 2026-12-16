@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.collisions import CollisionEvent
@@ -16,6 +17,7 @@ from spacesim.core.units import G
 from spacesim.core.world import World
 from spacesim.render.camera import project_to_screen
 from spacesim.render.geometry import ray_sphere_pick
+from spacesim.render.renderer import Ghost
 from spacesim.render.trails import Trails
 
 WARP_STEPS = (0.1, 1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7)
@@ -49,12 +51,19 @@ def warp_down(state: AppState) -> None:
     sim.time_warp = next((s for s in reversed(WARP_STEPS) if s < sim.time_warp), WARP_STEPS[0])
 
 
+def set_warp_index(state: AppState, index: int) -> None:
+    """Set the warp to WARP_STEPS[index], clamping an out-of-range index (typed slider entry)."""
+    state.scenario.simulation.time_warp = WARP_STEPS[min(max(index, 0), len(WARP_STEPS) - 1)]
+
+
 def toggle_pause(state: AppState) -> None:
     sim = state.scenario.simulation
     sim.paused = not sim.paused
 
 
 def select(state: AppState, body_id: int | None) -> None:
+    if state.edit is not None and state.edit.body_id != body_id:
+        end_edit(state)
     state.selected_id = body_id
 
 
@@ -77,16 +86,6 @@ def focus_default(state: AppState) -> None:
     if body is None:
         body = max(bodies, key=lambda b: b.mass)
     focus(state, body.id)
-
-
-def _place_relative(state: AppState, body_id: int, parent_id: int, el: OrbitalElements) -> None:
-    world = _world(state)
-    mu = G * (world.get(parent_id).mass + world.get(body_id).mass)
-    dr, dv = elements_to_state(mu, el)
-    pi, bi = world.index_of(parent_id), world.index_of(body_id)
-    world.pos[bi] = world.pos[pi] + dr
-    world.vel[bi] = world.vel[pi] + dv
-    world.invalidate()
 
 
 def _require_massive(world: World, parent_id: int) -> None:
@@ -122,18 +121,98 @@ def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -
     body_id = world.add(body, world.pos[pi] + dr, world.vel[pi] + dv)
     world.invalidate()
     state.selected_id = body_id
+    state.mark_dirty()
+    state.status = f"Added {body.name}"
+    return body_id
+
+
+def add_body_free(state: AppState, body: Body, pos_rel, vel_rel) -> int:
+    """Add `body` with no parent, offset from the camera target's current state (origin if none)."""
+    world = _world(state)
+    pos = np.asarray(pos_rel, dtype=np.float64)
+    vel = np.asarray(vel_rel, dtype=np.float64)
+    tid = state.camera.target_id
+    if tid in _ids(world):
+        row = world.index_of(tid)
+        pos = world.pos[row] + pos
+        vel = world.vel[row] + vel
+    body.parent_id = None
+    body_id = world.add(body, pos, vel)
+    world.invalidate()
+    state.selected_id = body_id
+    state.mark_dirty()
     state.status = f"Added {body.name}"
     return body_id
 
 
 def apply_elements(state: AppState, body_id: int, el: OrbitalElements) -> None:
-    """Re-place an existing body on `el` around its parent, using the parent's current state."""
-    body = _world(state).get(body_id)
-    if body.parent_id is None or body.parent_id not in _ids(_world(state)):
+    """Re-place a body on `el` around its parent; its moons and satellites move along with it."""
+    world = _world(state)
+    body = world.get(body_id)
+    if body.parent_id is None or body.parent_id not in _ids(world):
         raise ValueError(f"{body.name} has no parent to orbit")
-    _require_massive(_world(state), body.parent_id)
-    _place_relative(state, body_id, body.parent_id, el)
+    _require_massive(world, body.parent_id)
+    mu = G * (world.get(body.parent_id).mass + body.mass)
+    dr, dv = elements_to_state(mu, el)
+    pi, bi = world.index_of(body.parent_id), world.index_of(body_id)
+    world.shift_family(body_id, world.pos[pi] + dr - world.pos[bi], world.vel[pi] + dv - world.vel[bi])
+    state.trails.forget(body_id)
+    state.mark_dirty()
     state.status = f"Updated orbit of {body.name}"
+
+
+def begin_edit(state: AppState, body_id: int) -> None:
+    """Start editing a body's orbit around its parent; the draft is shown as a ghost orbit."""
+    world = _world(state)
+    body = world.get(body_id)
+    el = parent_elements(state, body_id)
+    if el is None:
+        state.status = f"{body.name} has no parent to orbit"
+        return
+    if el.is_open:
+        state.status = "Open orbit - edit by burns or scenario file"
+        return
+    if not world.get(body.parent_id).is_massive:
+        state.status = f"{world.get(body.parent_id).name} is too light to orbit"
+        return
+    state.edit = OrbitDraft.for_parent(world, body.parent_id, body.mass, el, body_id)
+    sync_ghost(state)
+
+
+def end_edit(state: AppState) -> None:
+    if state.edit is not None:
+        state.edit = None
+        state.ghost = None
+
+
+def sync_ghost(state: AppState) -> None:
+    """Show the edit draft as the ghost orbit (call after the draft changes)."""
+    draft = state.edit
+    state.ghost = None if draft is None else Ghost(draft.parent_id, draft.elements())
+
+
+def set_appearance(
+    state: AppState,
+    body_id: int,
+    *,
+    color: tuple[float, float, float] | None = None,
+    texture: str | None = None,
+    rotation_period: float | None = None,
+    emits_light: bool | None = None,
+) -> None:
+    """Change how a body looks; arguments left at None stay as they are, texture "" clears it."""
+    world = _world(state)
+    body = world.get(body_id)
+    if color is not None:
+        body.color = (float(color[0]), float(color[1]), float(color[2]))
+    if texture is not None:
+        body.texture = texture or None
+    if rotation_period is not None:
+        body.rotation_period = max(0.0, float(rotation_period))
+    if emits_light is not None:
+        body.emits_light = bool(emits_light)
+    world.invalidate()
+    state.mark_dirty()
 
 
 def open_scenario(state: AppState, path: Path) -> bool:
@@ -145,10 +224,13 @@ def open_scenario(state: AppState, path: Path) -> bool:
         return False
     scenario.simulation.time_warp = state.scenario.simulation.time_warp
     state.scenario = scenario
-    state.trails = Trails()  # an old Trails would stop recording if world time went backwards
+    # an old Trails would stop recording if world time went backwards
+    state.trails = Trails(state.options.trail_length)
     state.selected_id = None
+    end_edit(state)  # body ids restart with the new world
     state.seen_events = 0
     state.scenario_path = path
+    state.take_snapshot()
     focus_default(state)
     state.status = f"Opened {path.name}"
     return True
@@ -157,6 +239,7 @@ def open_scenario(state: AppState, path: Path) -> bool:
 def save_scenario_as(state: AppState, path: Path) -> None:
     save_scenario(state.scenario, path)
     state.scenario_path = path
+    state.take_snapshot()
     state.status = f"Saved {path.name}"
 
 
@@ -171,6 +254,7 @@ def remove_body(state: AppState, body_id: int) -> None:
         focus(state, body.parent_id)
     world.remove(body_id)
     state.trails.forget(body_id)
+    state.mark_dirty()
     state.status = f"Removed {body.name}"
     sync_after_world_change(state)
 
@@ -184,6 +268,8 @@ def sync_after_world_change(state: AppState) -> None:
 
     if state.selected_id is not None and state.selected_id not in live:
         state.selected_id = None
+    if state.edit is not None and not state.edit.is_valid_in(world):
+        end_edit(state)
 
     target = state.camera.target_id
     if target is not None and target not in live:

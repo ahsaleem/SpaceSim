@@ -11,17 +11,16 @@ import numpy as np
 
 from spacesim.core.bodies import BodyKind
 from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.kepler import conic_points
+from spacesim.core.kepler import OrbitalElements, conic_points
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
+from spacesim.render.lighting import MAX_LIGHTS, LightMode, select_lights
 from spacesim.render.textures import TextureCache
 from spacesim.render.trails import Trails
 
 FAR = 1e16  # must match the camera's far plane
 FCOEF = 2.0 / math.log2(FAR + 1.0)
-AMBIENT = 0.04
-MAX_LIGHTS = 4
 STAR_GLOW_SCALE = 4.0
 BLACK_HOLE_RING_SCALE = 3.0
 BLACK_HOLE_RING_COLOR = (1.0, 0.55, 0.15)
@@ -30,6 +29,8 @@ ORBIT_POINTS = 256
 ORBIT_ALPHA = 0.5
 SELECTED_ORBIT_COLOR = (0.0, 1.0, 1.0, 1.0)
 TRAIL_MAX_ALPHA = 0.8
+GHOST_COLOR = (1.0, 0.85, 0.2, 0.9)
+GHOST_POINTS = 256
 LINE_VERTEX_BYTES = 7 * 4  # position (3f) + RGBA (4f)
 LINE_INITIAL_VERTICES = 65536
 
@@ -56,11 +57,38 @@ def model_matrix(centre: np.ndarray, angle: float, radius: float) -> np.ndarray:
 
 
 @dataclass
+class Ghost:
+    """A draft orbit drawn dashed around its parent while the user edits it."""
+
+    parent_id: int
+    elements: OrbitalElements
+
+
+def dash(points: np.ndarray, closed: bool) -> np.ndarray:
+    """Endpoint pairs of every other segment of a polyline, for moderngl.LINES."""
+    pts = np.asarray(points)
+    nxt = np.roll(pts, -1, axis=0) if closed else pts[1:]
+    start = pts[: len(nxt)][::2]
+    end = nxt[::2]
+    out = np.empty((2 * len(start), pts.shape[1]), dtype=pts.dtype)
+    out[0::2] = start
+    out[1::2] = end
+    return out
+
+
+@dataclass
 class RenderOptions:
     show_orbits: bool = True
     show_trails: bool = True
     min_px: float = 4.0
     exaggerate: bool = True  # if False, min_px is treated as 0
+    light_intensity: float = 1.0  # 0.3 - 5.0
+    light_color: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    ambient: float = 0.04  # 0 - 0.5
+    light_mode: LightMode = LightMode.STARS
+    fixed_direction: tuple[float, float, float] = (1, 0, 0)
+    show_labels: bool = True  # read by the app (Task 12), not by the renderer
+    trail_length: int = 400  # read by the app (Task 12), not by the renderer
 
 
 class Renderer:
@@ -91,7 +119,6 @@ class Renderer:
         self._set(self._body_prog, "u_day", 0)
         self._set(self._body_prog, "u_night", 1)
         self._set(self._body_prog, "u_fcoef", FCOEF)
-        self._set(self._body_prog, "u_ambient", AMBIENT)
         self._set(self._glow_prog, "u_fcoef", FCOEF)
 
         self._line_prog = ctx.program(
@@ -147,6 +174,7 @@ class Renderer:
         options: RenderOptions,
         selected_id: int | None,
         trails: Trails | None = None,
+        ghost: Ghost | None = None,
     ) -> moderngl.Texture | None:
         if w < 1 or h < 1:
             return None
@@ -159,7 +187,7 @@ class Renderer:
             self._fbo.depth_mask = True
             self._fbo.clear(*CLEAR_COLOR, depth=1.0)
             if len(world):
-                self._draw_world(world, camera, w, h, options, selected_id, trails)
+                self._draw_world(world, camera, w, h, options, selected_id, trails, ghost)
             self.ctx.blend_func = moderngl.DEFAULT_BLENDING
         return self._color
 
@@ -172,6 +200,7 @@ class Renderer:
         options: RenderOptions,
         selected_id: int | None,
         trails: Trails | None,
+        ghost: Ghost | None = None,
     ) -> None:
         origin = np.zeros(3)
         if camera.target_id is not None:
@@ -189,7 +218,7 @@ class Renderer:
         proj = camera.projection(w / h)
         forward = -view[2, :3]
 
-        self._upload_lights(world, centres, view)
+        self._upload_lights(world, origin, camera, view, options)
         prog = self._body_prog
         prog["u_proj"].write(to_gl(proj))
 
@@ -208,7 +237,7 @@ class Renderer:
             prog["u_mv"].write(to_gl(mv))
 
             mode = _MODE_LIT
-            if body.kind is BodyKind.STAR:
+            if body.kind is BodyKind.STAR or body.emits_light:
                 mode = _MODE_EMISSIVE
                 glows.append((centre, r * STAR_GLOW_SCALE, _GLOW_STAR, body.color))
             elif body.kind is BodyKind.BLACK_HOLE:
@@ -230,11 +259,11 @@ class Renderer:
             self._set(prog, "u_selected", body.id == selected_id)
             self._sphere.render(moderngl.TRIANGLES)
 
-        self._draw_lines(world, origin, view, proj, options, selected_id, trails)
+        self._draw_lines(world, origin, view, proj, options, selected_id, trails, ghost)
         if glows:
             self._draw_glows(glows, view, proj)
 
-    def _line_vertices(self, world, origin, options, selected_id, trails):
+    def _line_vertices(self, world, origin, options, selected_id, trails, ghost=None):
         """Build (mode, vertex array) pieces in float64 relative to the origin, then cast."""
         pieces: list[tuple[int, np.ndarray]] = []
 
@@ -275,10 +304,22 @@ class Renderer:
                     rgba[:, :3] = body.color
                     rgba[:, 3] = np.linspace(0.0, TRAIL_MAX_ALPHA, len(pts))
                     add(moderngl.LINE_STRIP, pts, rgba)
+        if ghost is not None:
+            try:
+                centre = world.pos[world.index_of(ghost.parent_id)] - origin
+            except KeyError:
+                centre = None  # the parent is gone: nothing to draw around
+            if centre is not None:
+                pts = conic_points(ghost.elements, GHOST_POINTS)
+                if pts.any():
+                    pairs = dash(pts + centre, closed=not ghost.elements.is_open)
+                    add(moderngl.LINES, pairs, np.asarray(GHOST_COLOR, dtype=np.float32))
         return pieces
 
-    def _draw_lines(self, world, origin, view, proj, options, selected_id, trails) -> None:
-        pieces = self._line_vertices(world, origin, options, selected_id, trails)
+    def _draw_lines(
+        self, world, origin, view, proj, options, selected_id, trails, ghost=None
+    ) -> None:
+        pieces = self._line_vertices(world, origin, options, selected_id, trails, ghost)
         if not pieces:
             return
         total = sum(len(v) for _, v in pieces)
@@ -301,21 +342,27 @@ class Renderer:
             self._line_vao.render(mode, vertices=len(v), first=first)
             first += len(v)
 
-    def _upload_lights(self, world: World, centres: np.ndarray, view: np.ndarray) -> None:
-        stars = [i for i, b in enumerate(world.bodies) if b.kind is BodyKind.STAR][:MAX_LIGHTS]
-        lights = np.zeros((MAX_LIGHTS, 4))
-        if stars:
-            for k, i in enumerate(stars):
-                lights[k, :3] = (view @ np.append(centres[i], 1.0))[:3]
-                lights[k, 3] = 1.0
-            count = len(stars)
-        else:  # no star: a default directional light from +x
-            lights[0, :3] = view[:3, :3] @ np.array([1.0, 0.0, 0.0])
-            count = 1
+    def _upload_lights(
+        self, world: World, origin: np.ndarray, camera: OrbitCamera, view: np.ndarray, options
+    ) -> None:
+        # select_lights works in world space; shift by the floating origin, then into view space.
+        lights = select_lights(world, origin, -camera.eye_offset(), options)
+        pos = np.zeros((MAX_LIGHTS, 4))
+        colors = np.zeros((MAX_LIGHTS, 3))
+        for k, light in enumerate(lights):
+            if light.position is not None:
+                pos[k, :3] = (view @ np.append(light.position - origin, 1.0))[:3]
+                pos[k, 3] = 1.0
+            else:
+                pos[k, :3] = view[:3, :3] @ light.direction
+            colors[k] = light.color
         prog = self._body_prog
         if "u_lights" in prog:
-            prog["u_lights"].write(lights.astype("f4").tobytes())
-        self._set(prog, "u_light_count", count)
+            prog["u_lights"].write(pos.astype("f4").tobytes())
+        if "u_light_colors" in prog:
+            prog["u_light_colors"].write(colors.astype("f4").tobytes())
+        self._set(prog, "u_light_count", len(lights))
+        self._set(prog, "u_ambient", float(options.ambient))
 
     def _draw_glows(self, glows, view: np.ndarray, proj: np.ndarray) -> None:
         ctx = self.ctx

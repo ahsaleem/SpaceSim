@@ -53,6 +53,21 @@ class World:
     def children_of(self, body_id: int) -> list[Body]:
         return [b for b in self.bodies if b.parent_id == body_id]
 
+    def descendants(self, body_id: int) -> list[int]:
+        """Ids of all bodies below body_id in the parent tree, depth-first."""
+        out: list[int] = []
+        for child in self.children_of(body_id):
+            out.append(child.id)
+            out.extend(self.descendants(child.id))
+        return out
+
+    def shift_family(self, body_id: int, dr: np.ndarray, dv: np.ndarray) -> None:
+        """Add dr/dv to a body and all its descendants, keeping their relative state."""
+        rows = [self.index_of(i) for i in (body_id, *self.descendants(body_id))]
+        self.pos[rows] += np.asarray(dr, dtype=np.float64)
+        self.vel[rows] += np.asarray(dv, dtype=np.float64)
+        self.invalidate()
+
     def set_mass(self, body_id: int, mass: float) -> None:
         body = self.get(body_id)
         body.mass = mass

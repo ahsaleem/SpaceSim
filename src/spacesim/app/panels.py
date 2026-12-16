@@ -1,55 +1,107 @@
-"""Dockable panels: Bodies, Inspector, Time, Events, and the status bar."""
+"""Panels: Bodies, Inspector, Events, the time toolbar, and the status bar."""
 
 from __future__ import annotations
 
 import math
 
+import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import commands, dialogs
-from spacesim.app.format import format_distance, format_duration
-from spacesim.app.state import AppState
-from spacesim.core.bodies import Body, BodyKind
-from spacesim.core.hierarchy import find_primary, osculating_elements
-from spacesim.core.kepler import OrbitalElements
+from spacesim.app import add_body_dialog, commands, dialogs, session
+from spacesim.app.add_body import parse_day_length
+from spacesim.app.format import (
+    format_distance,
+    format_duration,
+    format_mass,
+    format_speed,
+    sim_clock,
+    warp_label,
+)
+from spacesim.app.hierarchy_view import Node, chunk_children, remove_message, tree
+from spacesim.app.orbit_preview import PreviewView
+from spacesim.app.settings import (
+    AMBIENT_RANGE,
+    INTENSITY_RANGE,
+    MIN_PX_RANGE,
+    TRAIL_LENGTH_RANGE,
+    parse_intensity_percent,
+)
+from spacesim.app.state import AppState, Pending
+from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
+from spacesim.core.bodies import Body
+from spacesim.core.hierarchy import osculating_elements
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
+from spacesim.render.lighting import COLOR_TEMPERATURES, LightMode
+from spacesim.render.trails import Trails
 
+TOOLBAR_SLIDER_WIDTH = 220.0
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
-ERROR_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
 
-# (label, default unit) of the orbital element fields, in OrbitalElements.from_a order
-ELEMENT_FIELDS = (
-    ("a", "m"),
-    ("e", None),
-    ("i", "deg"),
-    ("RAAN", "deg"),
-    ("argp", "deg"),
-    ("nu", "deg"),
-)
+LIGHTING_WINDOW = "Lighting & display"
+LIGHT_MODE_LABELS = {
+    LightMode.STARS: "Stars",
+    LightMode.HEADLIGHT: "Camera headlight",
+    LightMode.FIXED: "Fixed direction",
+}
+
+_remove_request: dict = {"body_id": None}
 
 
-def _tree_node(state: AppState, world: World, body_id: int, children: dict) -> None:
-    body = world.get(body_id)
-    kids = children.get(body_id, [])
+def request_remove(body_id: int) -> None:
+    """Ask for the Remove confirmation (it opens from draw_remove_dialog, in its own ID scope)."""
+    _remove_request["body_id"] = body_id
+
+
+def _edit_body(state: AppState, body_id: int) -> None:
+    commands.select(state, body_id)
+    commands.begin_edit(state, body_id)
+
+
+def _body_actions(state: AppState, body_id: int) -> None:
+    """Focus / Edit... / Remove... - shared by the Bodies menu and the tree context menu."""
+    if imgui.menu_item("Focus", "", False)[0]:
+        commands.focus(state, body_id)
+    if imgui.menu_item("Edit...", "", False)[0]:
+        _edit_body(state, body_id)
+    if imgui.menu_item("Remove...", "", False)[0]:
+        request_remove(body_id)
+
+
+def _tree_node(state: AppState, world: World, node: Node) -> None:
+    body = world.get(node.body_id)
     flags = (
         imgui.TreeNodeFlags_.open_on_arrow
         | imgui.TreeNodeFlags_.default_open
         | imgui.TreeNodeFlags_.span_avail_width
     )
-    if not kids:
+    if not node.children:
         flags |= imgui.TreeNodeFlags_.leaf
-    if body_id == state.selected_id:
+    if node.body_id == state.selected_id:
         flags |= imgui.TreeNodeFlags_.selected
-    imgui.push_id(body_id)
+    imgui.push_id(node.body_id)
     is_open = imgui.tree_node_ex(f"{body.name}  ({body.kind})", flags)
     if imgui.is_item_clicked() and not imgui.is_item_toggled_open():
-        commands.select(state, body_id)
+        commands.select(state, node.body_id)
     if imgui.is_item_hovered() and imgui.is_mouse_double_clicked(imgui.MouseButton_.left):
-        commands.focus(state, body_id)
+        commands.focus(state, node.body_id)
+    if imgui.begin_popup_context_item("##body_context"):
+        _body_actions(state, node.body_id)
+        if imgui.menu_item("Add body here...", "", False)[0]:
+            add_body_dialog.request_open(state, node.body_id)
+        imgui.end_popup()
     if is_open:
-        for kid in kids:
-            _tree_node(state, world, kid, children)
+        for group, kids in chunk_children(node.children):
+            if not group:
+                for kid in kids:
+                    _tree_node(state, world, kid)
+            else:
+                imgui.push_id(kids[0].body_id)
+                if imgui.tree_node(group):
+                    for kid in kids:
+                        _tree_node(state, world, kid)
+                    imgui.tree_pop()
+                imgui.pop_id()
         imgui.tree_pop()
     imgui.pop_id()
 
@@ -57,85 +109,174 @@ def _tree_node(state: AppState, world: World, body_id: int, children: dict) -> N
 def bodies_panel(state: AppState) -> None:
     world = state.scenario.simulation.world
     imgui.text_disabled(state.scenario.name)
-    live = {b.id for b in world.bodies}
-    children: dict[int | None, list[int]] = {}
-    for b in world.bodies:
-        parent = b.parent_id if b.parent_id in live else None
-        children.setdefault(parent, []).append(b.id)
-    for root in children.get(None, []):
-        _tree_node(state, world, root, children)
+    for root in tree(world):
+        _tree_node(state, world, root)
 
 
 def _row(label: str, value: str) -> None:
     imgui.text_disabled(label)
-    imgui.same_line(110)
+    imgui.same_line(_FIELD_COLUMN + 30)
     imgui.text(value)
 
 
-# Edit buffer of the Inspector's element fields, relative to the body's parent (the frame
-# apply_elements uses). Refilled when the selection or the scenario changes.
-_edit: dict = {"scenario": None, "body_id": None, "fields": [""] * 6, "error": ""}
+_FIELD_COLUMN = 110
+_PREVIEW_SIZE = (360.0, 220.0)
+_REMOVE_POPUP = "Remove body?"
+OPEN_ORBIT_NOTE = "Open orbit - edit by burns or scenario file"
+_preview_view = PreviewView(*_PREVIEW_SIZE)
 
 
-def _fill_buffer(state: AppState, body_id: int, el: OrbitalElements) -> None:
-    deg = math.degrees
-    _edit["scenario"] = state.scenario
-    _edit["body_id"] = body_id
-    _edit["fields"] = [
-        f"{el.a:.10g} m",
-        f"{el.e:.10g}",
-        f"{deg(el.i):.8g} deg",
-        f"{deg(el.raan):.8g} deg",
-        f"{deg(el.argp):.8g} deg",
-        f"{deg(el.nu):.8g} deg",
-    ]
-    _edit["error"] = ""
+def _overview(state: AppState, body: Body) -> None:
+    world = state.scenario.simulation.world
+    imgui.text(body.name)
+    _row("Kind", str(body.kind))
+    _row("Mass", format_mass(body.mass))
+    _row("Radius", format_distance(body.radius))
+    live = {b.id for b in world.bodies}
+    if body.parent_id is None or body.parent_id not in live:
+        _row("Parent", "none")
+        return
+    parent = world.get(body.parent_id)
+    i, j = world.index_of(body.id), world.index_of(parent.id)
+    _row("Parent", parent.name)
+    _row("Distance", format_distance(float(np.linalg.norm(world.pos[i] - world.pos[j]))))
+    _row("Speed", format_speed(float(np.linalg.norm(world.vel[i] - world.vel[j]))))
 
 
-def buffer_is_stale(state: AppState, body_id: int) -> bool:
-    """True when the edit buffer belongs to another body or scenario (ids restart per World)."""
-    return _edit["scenario"] is not state.scenario or _edit["body_id"] != body_id
+def _orbit_readout(state: AppState, body: Body) -> None:
+    world = state.scenario.simulation.world
+    osc = osculating_elements(world, body.id)
+    if osc is None:
+        imgui.text_disabled("Not orbiting anything.")
+        return
+    primary_id, el = osc
+    mu = G * (body.mass + world.get(primary_id).mass)
+    _row("Around", world.get(primary_id).name)
+    if not el.is_open:
+        _row("Semi-major axis", format_distance(el.a))
+    _row("Eccentricity", f"{el.e:.4f}")
+    _row("Inclination", f"{math.degrees(el.i):.2f} deg")
+    _row("Period", "escape" if el.is_open else format_duration(el.period(mu)))
+    _row("Periapsis", format_distance(el.periapsis))
+    _row("Apoapsis", "inf" if el.is_open else format_distance(el.apoapsis))
+    if el.is_open:
+        imgui.text_wrapped(OPEN_ORBIT_NOTE)
 
 
-def parse_elements(fields: list[str]) -> OrbitalElements:
-    """Parse element strings (unit strings accepted); raises ValueError with a readable message."""
-    values = []
-    for (label, unit), text in zip(ELEMENT_FIELDS, fields, strict=True):
+def _edit_section(state: AppState, body: Body) -> None:
+    draft = state.edit
+    parent = state.scenario.simulation.world.get(draft.parent_id)
+    imgui.text_disabled(f"Editing the orbit around {parent.name}")
+    orbit_editor(draft, _preview_view, "inspector")
+    commands.sync_ghost(state)  # every frame: cheap, and the draft may have changed
+    if imgui.button("Apply"):
         try:
-            # parse_quantity returns SI: metres and radians
-            values.append(float(text) if unit is None else parse_quantity(text, unit))
+            commands.apply_elements(state, body.id, draft.elements())
+            commands.end_edit(state)
         except ValueError as err:
-            raise ValueError(f"{label}: {err}") from None
-    return OrbitalElements.from_a(*values)
+            draft.error = str(err)
+    imgui.same_line()
+    if imgui.button("Cancel"):
+        commands.end_edit(state)
 
 
-def _element_editor(state: AppState, body: Body) -> None:
+def _orbit_section(state: AppState, body: Body) -> None:
+    if not imgui.collapsing_header("Orbit", imgui.TreeNodeFlags_.default_open):
+        return
+    if state.edit is not None and state.edit.body_id == body.id:
+        _edit_section(state, body)
+        return
+    _orbit_readout(state, body)
     el = commands.parent_elements(state, body.id)
     if el is None:
         return
-    if buffer_is_stale(state, body.id):
-        _fill_buffer(state, body.id, el)
-    parent_name = state.scenario.simulation.world.get(body.parent_id).name
-    imgui.separator()
-    imgui.text_disabled(f"Edit orbit relative to {parent_name}")
-    for k, (label, _) in enumerate(ELEMENT_FIELDS):
-        imgui.text(label)
-        imgui.same_line(60)
-        imgui.set_next_item_width(-1)
-        _, _edit["fields"][k] = imgui.input_text(f"##el{k}", _edit["fields"][k])
-    if imgui.button("Apply"):
+    if el.is_open:
+        imgui.text_disabled(OPEN_ORBIT_NOTE)
+    elif imgui.button("Edit orbit"):
+        commands.begin_edit(state, body.id)
+
+
+_texture_note: dict = {"body_id": None, "message": ""}
+
+
+def remember_texture_message(body_id: int, texture_changed: bool, message: str) -> str:
+    """Keep a texture-pick message across frames until the next pick or a selection change."""
+    if message:
+        _texture_note.update(body_id=body_id, message=message)
+    elif texture_changed or _texture_note["body_id"] != body_id:
+        _texture_note.update(body_id=body_id, message="")
+    return _texture_note["message"]
+
+
+_day_edit: dict = {"body_id": None, "text": None, "error": ""}
+
+
+def _day_length_field(state: AppState, body: Body) -> None:
+    """Day length as typed text (days, or with a unit), committed on Enter or focus loss."""
+    if _day_edit["body_id"] != body.id:
+        _day_edit.update(body_id=body.id, text=None, error="")
+    shown = _day_edit["text"] if _day_edit["text"] is not None else f"{body.rotation_period / 86400.0:.10g}"
+    imgui.set_next_item_width(100)
+    entered, text = imgui.input_text(
+        "Day length (days)", shown, imgui.InputTextFlags_.enter_returns_true
+    )
+    if imgui.is_item_active():
+        _day_edit["text"] = text
+    if entered or imgui.is_item_deactivated_after_edit():
         try:
-            commands.apply_elements(state, body.id, parse_elements(_edit["fields"]))
-            _edit["error"] = ""
+            commands.set_appearance(state, body.id, rotation_period=parse_day_length(text))
+            _day_edit["error"] = ""
         except ValueError as err:
-            _edit["error"] = str(err)
-    imgui.same_line()
-    if imgui.button("Reset"):
-        _fill_buffer(state, body.id, el)
-    if _edit["error"]:
-        imgui.push_style_color(imgui.Col_.text, ERROR_COLOR)
-        imgui.text_wrapped(_edit["error"])
-        imgui.pop_style_color()
+            _day_edit["error"] = str(err)
+        _day_edit["text"] = None
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("Days, or with a unit such as 24 h. 0 = does not spin")
+    if _day_edit["error"]:
+        imgui.text_colored(ERROR_COLOR, _day_edit["error"])
+
+
+def _appearance_section(state: AppState, body: Body) -> None:
+    if not imgui.collapsing_header("Appearance", imgui.TreeNodeFlags_.default_open):
+        return
+    changed, rgb = imgui.color_edit3("Colour", list(body.color))
+    if changed:
+        commands.set_appearance(state, body.id, color=(rgb[0], rgb[1], rgb[2]))
+    texture, message = texture_picker(body.texture)
+    if texture != body.texture:
+        commands.set_appearance(state, body.id, texture=texture or "")
+    texture_note = remember_texture_message(body.id, texture != body.texture, message)
+    if texture_note:
+        imgui.text_colored(ERROR_COLOR, texture_note)
+    _day_length_field(state, body)
+    changed, emits = imgui.checkbox("Emits light", body.emits_light)
+    if changed:
+        commands.set_appearance(state, body.id, emits_light=emits)
+
+
+def draw_remove_dialog(state: AppState) -> None:
+    """The one Remove confirmation modal. Call once per frame from the top level of the GUI."""
+    world = state.scenario.simulation.world
+    body_id = _remove_request["body_id"]
+    if body_id is not None:
+        _remove_request["body_id"] = None
+        if any(b.id == body_id for b in world.bodies):
+            _remove_request["target"] = body_id
+            imgui.open_popup(_REMOVE_POPUP)
+    opened, _ = imgui.begin_popup_modal(_REMOVE_POPUP, None, imgui.WindowFlags_.always_auto_resize)
+    if not opened:
+        return
+    target = _remove_request.get("target")
+    if target is None or not any(b.id == target for b in world.bodies):
+        imgui.close_current_popup()  # the body vanished (collision) while the modal was open
+    else:
+        imgui.text(remove_message(world, target))
+        if imgui.button("Remove"):
+            commands.remove_body(state, target)
+            imgui.close_current_popup()
+        imgui.same_line()
+        if imgui.button("Cancel"):
+            imgui.close_current_popup()
+    imgui.end_popup()
 
 
 def inspector_panel(state: AppState) -> None:
@@ -144,50 +285,96 @@ def inspector_panel(state: AppState) -> None:
         imgui.text_disabled("Click a body to inspect it.")
         return
     body = world.get(state.selected_id)
-    _row("Name", body.name)
-    _row("Kind", str(body.kind))
-    _row("Mass", f"{body.mass:.4e} kg")
-    _row("Radius", format_distance(body.radius))
-
-    osc = osculating_elements(world, body.id)
-    if osc is None:
-        for label in ("Primary", "a", "e", "i", "Period", "Periapsis", "Apoapsis"):
-            _row(label, "-")
-    else:
-        primary_id, el = osc
-        mu = G * (body.mass + world.get(primary_id).mass)
-        _row("Primary", world.get(primary_id).name)
-        _row("Period", "escape" if el.is_open else format_duration(el.period(mu)))
-        _row("Periapsis", format_distance(el.periapsis))
-        _row("Apoapsis", "inf" if el.is_open else format_distance(el.apoapsis))
-
-    _element_editor(state, body)
-
+    _overview(state, body)
+    _orbit_section(state, body)
+    _appearance_section(state, body)
     imgui.separator()
     if imgui.button("Focus"):
         commands.focus(state, body.id)
     imgui.same_line()
-    if imgui.button("Remove"):
-        commands.remove_body(state, body.id)
+    if imgui.button("Remove..."):
+        request_remove(body.id)
 
 
-def time_panel(state: AppState) -> None:
+def time_toolbar(state: AppState) -> None:
+    """Play/Pause, discrete speed slider, sim clock and the warp-limited flag (one row)."""
     sim = state.scenario.simulation
-    _, sim.paused = imgui.checkbox("Paused", sim.paused)
+    if imgui.button("Play" if sim.paused else "Pause", (60, 0)):
+        commands.toggle_pause(state)
     imgui.same_line()
-    if imgui.button("<<"):
-        commands.warp_down(state)
+    idx = min(range(len(commands.WARP_STEPS)), key=lambda i: abs(commands.WARP_STEPS[i] - sim.time_warp))
+    imgui.set_next_item_width(TOOLBAR_SLIDER_WIDTH)
+    changed, idx = imgui.slider_int(
+        "##warp",
+        idx,
+        0,
+        len(commands.WARP_STEPS) - 1,
+        warp_label(sim.time_warp),
+        imgui.SliderFlags_.always_clamp,
+    )
+    if changed:
+        commands.set_warp_index(state, idx)
     imgui.same_line()
-    if imgui.button(">>"):
-        commands.warp_up(state)
-    imgui.same_line()
-    imgui.text(f"warp {sim.time_warp:g}x")
-    imgui.same_line()
-    imgui.text_disabled(f"(effective {sim.effective_warp:.3g}x)")
+    imgui.text(sim_clock(state.scenario.epoch, sim.world.time))
     if sim.warp_limited:
         imgui.same_line()
-        imgui.text_colored(WARP_LIMITED_COLOR, "warp limited")
-    imgui.text(f"Sim time: {format_duration(sim.world.time)}")
+        imgui.text_colored(WARP_LIMITED_COLOR, f"warp limited ({sim.effective_warp:.3g}x)")
+
+
+_SETTINGS_POPUP = "Simulation settings"
+_settings: dict = {"open": False}
+
+
+def request_settings(state: AppState) -> None:
+    sim = state.scenario.simulation
+    _settings.update(
+        open=True,
+        name=state.scenario.name,
+        max_dt=f"{sim.max_dt:g}",
+        substeps=sim.max_substeps,
+        start_paused=state.scenario.start_paused,
+        error="",
+    )
+
+
+def _apply_settings_draft(state: AppState) -> bool:
+    try:
+        max_dt = parse_quantity(_settings["max_dt"], "s")
+    except ValueError as err:
+        _settings["error"] = f"max step: {err}"
+        return False
+    try:
+        session.apply_settings(
+            state, _settings["name"], max_dt, _settings["substeps"], _settings["start_paused"]
+        )
+    except ValueError as err:
+        _settings["error"] = str(err)
+        return False
+    return True
+
+
+def draw_settings_dialog(state: AppState) -> None:
+    """The Simulation > Settings modal. Call once per frame from the top level of the GUI."""
+    if _settings["open"]:
+        _settings["open"] = False
+        imgui.open_popup(_SETTINGS_POPUP)
+    opened, _ = imgui.begin_popup_modal(_SETTINGS_POPUP, None, imgui.WindowFlags_.always_auto_resize)
+    if not opened:
+        return
+    _, _settings["name"] = imgui.input_text("Name", _settings["name"])
+    _, _settings["max_dt"] = imgui.input_text("Max step", _settings["max_dt"])
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("Longest integrator step, e.g. 10 s or 1 min")
+    _, _settings["substeps"] = imgui.input_int("Max substeps", _settings["substeps"])
+    _, _settings["start_paused"] = imgui.checkbox("Start paused", _settings["start_paused"])
+    if _settings["error"]:
+        imgui.text_colored(ERROR_COLOR, _settings["error"])
+    if imgui.button("OK") and _apply_settings_draft(state):
+        imgui.close_current_popup()
+    imgui.same_line()
+    if imgui.button("Cancel"):
+        imgui.close_current_popup()
+    imgui.end_popup()
 
 
 def events_panel(state: AppState) -> None:
@@ -208,119 +395,216 @@ def status_bar(state: AppState) -> None:
     imgui.text(state.status)
 
 
-ADD_POPUP = "Add body"
-DEFAULT_NEW_COLOR = (1.0, 1.0, 1.0)
-_KINDS = list(BodyKind)
-_add: dict = {"open": False}
+def _menu_node(state: AppState, node: Node) -> None:
+    imgui.push_id(node.body_id)  # names are not unique; ids scope each body's menu items
+    if imgui.begin_menu(node.name):
+        _body_actions(state, node.body_id)
+        if node.children:
+            imgui.separator()
+            for group, kids in chunk_children(node.children):
+                if not group:
+                    for kid in kids:
+                        _menu_node(state, kid)
+                    continue
+                imgui.push_id(kids[0].body_id)  # chunk labels can repeat
+                if imgui.begin_menu(group):
+                    for kid in kids:
+                        _menu_node(state, kid)
+                    imgui.end_menu()
+                imgui.pop_id()
+        imgui.end_menu()
+    imgui.pop_id()
 
 
-def request_add_body() -> None:
-    """Ask for the Add body modal to open (it opens from add_body_modal, in its own ID scope)."""
-    _add["open"] = True
+def _bodies_menu(state: AppState) -> None:
+    for root in tree(state.scenario.simulation.world):
+        _menu_node(state, root)
+    imgui.separator()
+    if imgui.menu_item("Add body...", "Ctrl+A", False)[0]:
+        add_body_dialog.request_open(state)
 
 
-def default_parent(state: AppState, massive_ids: list[int]) -> int:
-    """Index into `massive_ids`: the selection if massive, else its primary, else the focus."""
-    world = state.scenario.simulation.world
-    sel = state.selected_id
-    candidates = []
-    if sel is not None and sel in {b.id for b in world.bodies}:
-        candidates += [sel, find_primary(world, sel)]
-    candidates.append(state.camera.target_id)
-    for cand in candidates:
-        if cand in massive_ids:
-            return massive_ids.index(cand)
-    return 0
-
-
-def _reset_add(state: AppState) -> None:
-    world = state.scenario.simulation.world
-    massive = [b.id for b in world.bodies if b.is_massive]
-    _add.update(
-        name="",
-        kind=_KINDS.index(BodyKind.SATELLITE),
-        mass="1000 kg",
-        radius="1 m",
-        parent_row=default_parent(state, massive),
-        fields=["7000 km", "0", "0 deg", "0 deg", "0 deg", "0 deg"],
-        error="",
-    )
-
-
-def _build_body(state: AppState, parent_id: int) -> tuple[Body, OrbitalElements]:
-    """Parse the modal's fields; raises ValueError with a readable message."""
-    name = _add["name"].strip()
-    if not name:
-        raise ValueError("name: required")
-    if state.scenario.simulation.world.find(name) is not None:
-        raise ValueError(f"name: '{name}' is already used")
-    try:
-        mass = parse_quantity(_add["mass"], "kg")
-        radius = parse_quantity(_add["radius"], "m")
-    except ValueError as err:
-        raise ValueError(f"mass/radius: {err}") from None
-    body = Body(name, _KINDS[_add["kind"]], mass, radius, color=DEFAULT_NEW_COLOR)
-    return body, parse_elements(_add["fields"])
-
-
-def add_body_modal(state: AppState) -> None:
-    """Draw the Add body modal. Call once per frame from the top level of the GUI."""
-    if _add["open"]:
-        _add["open"] = False
-        _reset_add(state)
-        imgui.open_popup(ADD_POPUP)
-    opened, _ = imgui.begin_popup_modal(ADD_POPUP, None, imgui.WindowFlags_.always_auto_resize)
-    if not opened:
-        return
-    world = state.scenario.simulation.world
-    massive = [b for b in world.bodies if b.is_massive]
-    if not massive:
-        imgui.text("There is no star, planet, moon or black hole to orbit.")
-    else:
-        _, _add["name"] = imgui.input_text("Name", _add["name"])
-        _, _add["kind"] = imgui.combo("Kind", _add["kind"], [str(k) for k in _KINDS])
-        _, _add["mass"] = imgui.input_text("Mass", _add["mass"])
-        _, _add["radius"] = imgui.input_text("Radius", _add["radius"])
-        names = [b.name for b in massive]
-        _add["parent_row"] = min(_add["parent_row"], len(names) - 1)
-        _, _add["parent_row"] = imgui.combo("Parent", _add["parent_row"], names)
-        for k, (label, _) in enumerate(ELEMENT_FIELDS):
-            _, _add["fields"][k] = imgui.input_text(f"{label}##add", _add["fields"][k])
-        if _add["error"]:
-            imgui.text_colored(ERROR_COLOR, _add["error"])
-        if imgui.button("Add"):
-            try:
-                parent = massive[_add["parent_row"]]
-                body, el = _build_body(state, parent.id)
-                commands.add_body(state, body, parent.id, el)
-                imgui.close_current_popup()
-            except ValueError as err:
-                _add["error"] = str(err)
-        imgui.same_line()
-    if imgui.button("Cancel"):
-        imgui.close_current_popup()
-    imgui.end_popup()
+def _simulation_menu(state: AppState) -> None:
+    sim = state.scenario.simulation
+    if imgui.menu_item("Play" if sim.paused else "Pause", "Space", False)[0]:
+        commands.toggle_pause(state)
+    if imgui.begin_menu("Speed"):
+        for step in commands.WARP_STEPS:
+            if imgui.menu_item(warp_label(step), "", sim.time_warp == step)[0]:
+                sim.time_warp = step
+        imgui.end_menu()
+    if imgui.menu_item("Reset to start", "Ctrl+R", False)[0]:
+        session.reset_to_start(state)
+    imgui.separator()
+    if imgui.menu_item("Settings...", "", False)[0]:
+        request_settings(state)
 
 
 def menu_bar(state: AppState) -> None:
     if imgui.begin_menu("File"):
+        if imgui.menu_item("New...", "Ctrl+N", False)[0]:
+            dialogs.act(state, Pending.NEW)
         if imgui.menu_item("Open...", "Ctrl+O", False)[0]:
-            dialogs.open_dialog(state)
+            dialogs.act(state, Pending.OPEN)
         if imgui.menu_item("Save", "Ctrl+S", False)[0]:
             dialogs.save(state)
         if imgui.menu_item("Save As...", "", False)[0]:
             dialogs.save_as_dialog(state)
         imgui.separator()
         if imgui.menu_item("Quit", "", False)[0]:
-            hello_imgui.get_runner_params().app_shall_exit = True
+            dialogs.act(state, Pending.QUIT)
         imgui.end_menu()
-    if imgui.begin_menu("Edit"):
-        if imgui.menu_item("Add body...", "", False)[0]:
-            request_add_body()
+    if imgui.begin_menu("Bodies"):
+        _bodies_menu(state)
+        imgui.end_menu()
+    if imgui.begin_menu("Simulation"):
+        _simulation_menu(state)
         imgui.end_menu()
     if imgui.begin_menu("View"):
         opts = state.options
         _, opts.show_orbits = imgui.menu_item("Orbits", "", opts.show_orbits)
         _, opts.show_trails = imgui.menu_item("Trails", "", opts.show_trails)
         _, opts.exaggerate = imgui.menu_item("Exaggerate sizes", "", opts.exaggerate)
+        imgui.separator()
+        if imgui.menu_item("Lighting & display...", "", False)[0]:
+            window = hello_imgui.get_runner_params().docking_params.dockable_window_of_name(
+                LIGHTING_WINDOW
+            )
+            if window is not None:
+                window.is_visible = True
+                window.focus_window_at_next_frame = True
         imgui.end_menu()
+
+
+def direction_to_angles(direction) -> tuple[float, float]:
+    """(azimuth, elevation) in degrees of a world-space direction (azimuth about +z from +x)."""
+    x, y, z = (float(c) for c in direction)
+    n = math.sqrt(x * x + y * y + z * z)
+    if n == 0:
+        return 0.0, 0.0
+    return math.degrees(math.atan2(y, x)), math.degrees(math.asin(max(-1.0, min(1.0, z / n))))
+
+
+def angles_to_direction(azimuth_deg: float, elevation_deg: float) -> tuple[float, float, float]:
+    az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+    return (math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el))
+
+
+def set_trail_length(state: AppState, length: int) -> None:
+    """Change the trail capacity; the old trails are replaced by empty ones of the new size."""
+    length = min(max(length, TRAIL_LENGTH_RANGE[0]), TRAIL_LENGTH_RANGE[1])
+    state.options.trail_length = length
+    if state.trails.capacity != length:
+        state.trails = Trails(length)
+
+
+_intensity_edit: dict = {"text": None, "error": ""}
+_custom_colour = {"on": False}  # the user picked "Custom" (even if the colour equals a preset)
+
+
+def _temperature_name(color) -> str:
+    if _custom_colour["on"]:
+        return "Custom"
+    for name, rgb in COLOR_TEMPERATURES.items():
+        if tuple(rgb) == tuple(color):
+            return name
+    return "Custom"
+
+
+def lighting_panel(state: AppState) -> None:
+    """Lighting and display options. These are view settings: they never dirty the scenario."""
+    opts = state.options
+    pct = opts.light_intensity * 100.0
+    lo, hi = INTENSITY_RANGE[0] * 100.0, INTENSITY_RANGE[1] * 100.0
+    changed, pct = imgui.slider_float(
+        "Intensity (%)", pct, lo, hi, "%.0f", imgui.SliderFlags_.always_clamp
+    )
+    if changed:
+        opts.light_intensity = pct / 100.0
+        _intensity_edit["text"] = None
+    # typed value: committed on Enter or when the field loses focus, never per keystroke
+    shown = _intensity_edit["text"] if _intensity_edit["text"] is not None else f"{pct:.0f}"
+    entered, text = imgui.input_text(
+        "Exact (%)", shown, imgui.InputTextFlags_.enter_returns_true
+    )
+    if imgui.is_item_active():
+        _intensity_edit["text"] = text
+    if entered or imgui.is_item_deactivated_after_edit():
+        try:
+            opts.light_intensity = parse_intensity_percent(text)
+            _intensity_edit["error"] = ""
+        except ValueError as err:
+            _intensity_edit["error"] = str(err)
+        _intensity_edit["text"] = None
+    if _intensity_edit["error"]:
+        imgui.text_colored(ERROR_COLOR, _intensity_edit["error"])
+
+    current = _temperature_name(opts.light_color)
+    if imgui.begin_combo("Colour", current):
+        for name, rgb in COLOR_TEMPERATURES.items():
+            if imgui.selectable(name, name == current)[0]:
+                opts.light_color = tuple(rgb)
+                _custom_colour["on"] = False
+        if imgui.selectable("Custom", current == "Custom")[0]:
+            _custom_colour["on"] = True
+        imgui.end_combo()
+    if current == "Custom":
+        _, rgb = imgui.color_edit3("Custom colour", list(opts.light_color))
+        opts.light_color = (rgb[0], rgb[1], rgb[2])
+
+    amb = opts.ambient * 100.0
+    changed, amb = imgui.slider_float(
+        "Ambient (%)",
+        amb,
+        AMBIENT_RANGE[0] * 100.0,
+        AMBIENT_RANGE[1] * 100.0,
+        "%.1f",
+        imgui.SliderFlags_.always_clamp,
+    )
+    if changed:
+        opts.ambient = amb / 100.0
+
+    if imgui.begin_combo("Light source", LIGHT_MODE_LABELS[opts.light_mode]):
+        for mode, label in LIGHT_MODE_LABELS.items():
+            if imgui.selectable(label, mode == opts.light_mode)[0]:
+                opts.light_mode = mode
+        imgui.end_combo()
+    if opts.light_mode == LightMode.FIXED:
+        az, el = direction_to_angles(opts.fixed_direction)
+        a_changed, az = imgui.slider_float(
+            "Azimuth (deg)", az, -180.0, 180.0, "%.0f", imgui.SliderFlags_.always_clamp
+        )
+        e_changed, el = imgui.slider_float(
+            "Elevation (deg)", el, -90.0, 90.0, "%.0f", imgui.SliderFlags_.always_clamp
+        )
+        if a_changed or e_changed:
+            opts.fixed_direction = angles_to_direction(az, el)
+
+    imgui.separator()
+    _, opts.show_orbits = imgui.checkbox("Orbits", opts.show_orbits)
+    _, opts.show_trails = imgui.checkbox("Trails", opts.show_trails)
+    _, opts.show_labels = imgui.checkbox("Labels", opts.show_labels)
+    _, opts.exaggerate = imgui.checkbox("Exaggerate sizes", opts.exaggerate)
+    _, opts.min_px = imgui.slider_float(
+        "Minimum size (px)",
+        opts.min_px,
+        MIN_PX_RANGE[0],
+        MIN_PX_RANGE[1],
+        "%.1f",
+        imgui.SliderFlags_.always_clamp,
+    )
+    changed, length = imgui.slider_int(
+        "Trail length",
+        opts.trail_length,
+        TRAIL_LENGTH_RANGE[0],
+        TRAIL_LENGTH_RANGE[1],
+        "%d",
+        imgui.SliderFlags_.always_clamp,
+    )
+    if changed:
+        opts.trail_length = min(max(length, TRAIL_LENGTH_RANGE[0]), TRAIL_LENGTH_RANGE[1])
+        # the Trails are rebuilt on release, not on every drag step
+    if imgui.is_item_deactivated_after_edit() or (
+        changed and not imgui.is_item_active()  # typed (ctrl-click) or keyboard edit
+    ):
+        set_trail_length(state, opts.trail_length)

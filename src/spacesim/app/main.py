@@ -8,13 +8,14 @@ from pathlib import Path
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import commands, panels
-from spacesim.app.state import AppState
+from spacesim.app import add_body_dialog, commands, dialogs, new_sim_dialog, panels
+from spacesim.app.settings import SETTINGS_FILE, load_options, save_options
+from spacesim.app.state import AppState, Pending
 from spacesim.app.viewport import Viewport
 from spacesim.core.scenario import load_scenario
 from spacesim.paths import SCENARIO_DIR
 from spacesim.render.camera import OrbitCamera
-from spacesim.render.renderer import Renderer, RenderOptions
+from spacesim.render.renderer import Renderer
 from spacesim.render.trails import Trails
 
 DEFAULT_SCENARIO = SCENARIO_DIR / "earth_moon.toml"
@@ -31,20 +32,27 @@ def _docking_params(state: AppState, viewport_gui) -> hello_imgui.DockingParams:
         hello_imgui.DockingSplit("MainDockSpace", "RightSpace", imgui.Dir.right, 0.25),
     ]
 
-    def window(label: str, dock: str, gui) -> hello_imgui.DockableWindow:
+    def window(
+        label: str, dock: str, gui, closable: bool = False
+    ) -> hello_imgui.DockableWindow:
         w = hello_imgui.DockableWindow()
         w.label = label
         w.dock_space_name = dock
         w.gui_function = gui
-        w.can_be_closed = False  # there is no View menu to reopen a closed panel
+        w.can_be_closed = closable  # only panels the View menu can reopen may be closed
         return w
 
     params.dockable_windows = [
         window("Viewport", "MainDockSpace", viewport_gui),
         window("Bodies", "LeftSpace", lambda: panels.bodies_panel(state)),
         window("Inspector", "RightSpace", lambda: panels.inspector_panel(state)),
-        window("Time", "BottomSpace", lambda: panels.time_panel(state)),
         window("Events", "BottomSpace", lambda: panels.events_panel(state)),
+        window(
+            panels.LIGHTING_WINDOW,
+            "RightSpace",
+            lambda: panels.lighting_panel(state),
+            closable=True,
+        ),
     ]
     return params
 
@@ -56,8 +64,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     path = Path(args.scenario)
-    state = AppState(load_scenario(path), path, OrbitCamera(), RenderOptions(), Trails())
+    settings_path = Path.cwd() / SETTINGS_FILE
+    options = load_options(settings_path)
+    state = AppState(
+        load_scenario(path), path, OrbitCamera(), options, Trails(options.trail_length)
+    )
     state.scenario.simulation.time_warp = INITIAL_TIME_WARP
+    state.take_snapshot()
     commands.focus_default(state)
     gl: dict = {}
     frame = {"n": 0}
@@ -66,14 +79,23 @@ def main(argv: list[str] | None = None) -> int:
         gl["viewport"] = Viewport(Renderer(moderngl.create_context()))
 
     def per_frame() -> None:
-        panels.add_body_modal(state)
+        runner = hello_imgui.get_runner_params()
+        if runner.app_shall_exit and not dialogs.quit_approved():
+            # window close button (or anything else): ask first if there are unsaved changes
+            runner.app_shall_exit = False
+            dialogs.act(state, Pending.QUIT)
+        new_sim_dialog.draw_unsaved(state)
+        new_sim_dialog.draw_new(state)
+        add_body_dialog.draw(state)
+        panels.draw_remove_dialog(state)
+        panels.draw_settings_dialog(state)
         sim = state.scenario.simulation
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         state.trails.record(sim.world)
         commands.sync_after_world_change(state)
         frame["n"] += 1
         if args.frames is not None and frame["n"] >= args.frames:
-            hello_imgui.get_runner_params().app_shall_exit = True
+            dialogs.perform(state, Pending.QUIT)
 
     params = hello_imgui.RunnerParams()
     params.app_window_params.window_title = "SpaceSim"
@@ -90,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     params.imgui_window_params.remember_status_bar_settings = False
     params.docking_params = _docking_params(state, lambda: gl["viewport"].show(state))
     params.callbacks.post_init = post_init
+    params.callbacks.before_exit = lambda: save_options(state.options, settings_path)
     params.callbacks.show_gui = per_frame
     params.callbacks.show_menus = lambda: panels.menu_bar(state)
     params.callbacks.show_status = lambda: panels.status_bar(state)

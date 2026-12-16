@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
-from spacesim.core.scenario import Scenario
+from spacesim.app.orbit_draft import OrbitDraft
+from spacesim.core.scenario import Scenario, dumps_scenario
 from spacesim.render.camera import OrbitCamera
-from spacesim.render.renderer import RenderOptions
+from spacesim.render.renderer import Ghost, RenderOptions
 from spacesim.render.trails import Trails
+
+
+class Pending(StrEnum):
+    """An action waiting on the Unsaved changes prompt."""
+
+    NEW = "new"
+    OPEN = "open"
+    QUIT = "quit"
 
 
 @dataclass
@@ -19,5 +29,17 @@ class AppState:
     options: RenderOptions
     trails: Trails
     selected_id: int | None = None
+    ghost: Ghost | None = None  # draft orbit shown dashed while editing
+    edit: OrbitDraft | None = None  # Inspector orbit edit in progress
     status: str = ""
     seen_events: int = 0  # how many of simulation.events have been reported
+    dirty: bool = False  # edited since the last open / save / new / reset
+    pending: Pending | None = None  # action held by the Unsaved changes prompt
+    snapshot: str = ""  # scenario TOML text at the last clean point; "Reset to start" restores it
+
+    def take_snapshot(self) -> None:
+        self.snapshot = dumps_scenario(self.scenario)
+        self.dirty = False
+
+    def mark_dirty(self) -> None:
+        self.dirty = True
