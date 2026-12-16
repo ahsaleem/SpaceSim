@@ -233,3 +233,21 @@ def test_pause_before_burn_round_trip():
     off = dumps_scenario(_scn(_craft()))
     assert "pause_before_burn" not in off
     assert loads_scenario(off).simulation.pause_before_burn is False
+
+
+def test_bundled_leo_to_geo_reaches_geo():
+    from spacesim.core.kepler import state_to_elements
+
+    sim = load_scenario(SCENARIO_DIR / "leo_to_geo.toml").simulation
+    world = sim.world
+    stage = world.find("Transfer Stage")
+    t_end = stage.maneuvers[1].time + 60.0
+    sim.run_until(t_end, 200_000)
+    assert world.time == t_end
+    assert stage.maneuvers == []
+    earth = world.find("Earth")
+    si, ei = world.index_of(stage.id), world.index_of(earth.id)
+    mu = 6.67430e-11 * (stage.mass + earth.mass)
+    el = state_to_elements(mu, world.pos[si] - world.pos[ei], world.vel[si] - world.vel[ei])
+    assert el.a == pytest.approx(42164e3, rel=0.01)
+    assert el.e < 0.02

@@ -6,6 +6,8 @@ as you like: a satellite of a moon of a planet of a star.
 
 ![SpaceSim showing Earth, the Moon's orbit and the Inspector](docs/screenshot.png)
 
+![A transfer stage with a planned LEO-to-GEO Hohmann transfer, its predicted path and its Delta-v budget](docs/spaceflight.png)
+
 ## Quick start
 
 ```bash
@@ -86,6 +88,52 @@ View > Lighting & display... is a dockable window: light intensity (30-500 %), l
 headlight, or a fixed direction). Any body can glow and light the others: tick **Emits light** in its
 Inspector. These settings persist between runs in `spacesim_settings.toml` in the working directory.
 
+## Spaceflight
+
+Satellites and asteroids can carry an engine, burn it, and plan manoeuvres. Open
+`scenarios/leo_to_geo.toml` (`spacesim scenarios/leo_to_geo.toml`), select **Transfer Stage** and press Play:
+it flies a two-burn Hohmann transfer from a 7,000 km orbit to geostationary orbit.
+
+- **Engines.** Select a satellite or asteroid and open **Engine** in the Inspector. **Add engine** gives it
+  an Isp of 300 s and propellant of a quarter of its mass; edit **Isp (s)** and **Propellant (kg)** as typed
+  fields (units are accepted). **Remove engine** takes it away. Planets, moons and stars cannot have engines.
+- **Delta-v budget.** The rocket equation gives *Delta-v remaining* from Isp, propellant and mass.
+  *Delta-v planned* is the sum of all nodes, and *Delta-v after plan* is what is left. Planned turns red
+  when it exceeds what remains. A burn that asks for more than the tanks hold is cut short when they run dry, and the Events panel says so.
+- **Burn now.** Type **Prograde**, **Normal** and **Radial** in m/s and press **Burn now**: an instant
+  impulse. Prograde is along the velocity relative to the body it orbits, Normal is the orbit's axis
+  (r x v), and Radial points outward on a circular orbit.
+- **Manoeuvre nodes.** Pick a placement beside **Add node** and press it: *Next periapsis*, *Next apoapsis*,
+  *Ascending node*, *Descending node*, or *In...* a time from now (seconds, or with a unit such as
+  `10 min`). Each node shows a countdown, its |dv| and the Pe / Ap altitudes of the orbit after it. Edit its
+  Prograde / Normal / Radial values by typing or with the -10, -1, +1 and +10 m/s buttons, or press
+  **Remove node**. A node fires exactly at its time, in the burn frame of that moment.
+- **Predicted path.** While a craft with an engine and a plan (nodes, or a non-zero Burn now draft) is
+  selected, its future path is drawn in the viewport, with labels for each node ("Node 1  T-00:10:00"),
+  periapsis and apoapsis ("Pe ..." / "Ap ..."), and any encounter or impact with another body. Pe and Ap
+  labels are hidden on near-circular orbits. The path is computed a few milliseconds per frame, so a long
+  plan appears gradually and the window stays responsive.
+- **Pause before each burn.** Simulation > Settings... has a **Pause before each burn** checkbox: the
+  simulation stops just before each node fires, so you can look before you press Play.
+- **Events.** Burns, merges and impacts are logged in the Events panel ("No events yet." until something
+  happens).
+
+### Importing satellites from TLEs
+
+File > **Import satellites (TLE)...** opens a dialog with three sources:
+
+- **Paste** two-line (or three-line, with names) element sets.
+- **File**: choose a `.tle` or `.txt` file (up to 5 MB).
+- **CelesTrak**: fetch one satellite by **NORAD ID** (for example 25544 for the ISS), or tick *Use a group
+  instead of a NORAD ID* and pick Space stations, GPS, Geostationary or Weather. This is the only feature
+  that uses the network.
+
+The dialog lists how many satellites are ready and what is wrong with the rest. Choose the **Parent** planet
+and press **Import**. At most 1,000 satellites are imported at a time ("Only the first 1,000 will be
+imported"). Imported satellites follow plain gravity (no drag or J2), so they drift from their real
+positions over days. If the scenario has no date yet, importing sets one, so that now is the first
+satellite's TLE epoch.
+
 ## Headless CLI
 
 The engine also runs without a window, which is handy for checking a scenario:
@@ -115,6 +163,7 @@ Scenarios are TOML files in [`scenarios/`](scenarios/):
 |---|---|
 | `earth_moon.toml` | Earth, Moon, ISS, GPS and GEO satellites, plus a probe orbiting the Moon |
 | `solar_system.toml` | The Sun, 8 planets and the Moon, from JPL J2000 elements |
+| `leo_to_geo.toml` | A transfer stage with an engine and two planned burns from low Earth orbit to GEO |
 | `black_hole_flyby.toml` | A 5 solar-mass black hole ploughs through a three-planet system |
 
 ### Writing your own
@@ -157,7 +206,35 @@ orbit = { a = "2000 km", i = 90, nu = 45 }
   m/s, relative to the parent) in place of `orbit`.
 - **Who pulls on whom:** stars, planets, moons and black holes pull on everything. Satellites and
   asteroids are pulled but are too light to pull back.
+- **Engines and manoeuvres:** a satellite or asteroid may carry an engine and burn nodes (see below).
 - **Collisions:** bodies that touch merge. A satellite that hits a planet is destroyed.
+
+### Engines, manoeuvre nodes and pausing
+
+```toml
+pause_before_burn = true     # optional, top level: stop just before each node fires
+
+[[body]]
+name = "Stage"
+kind = "satellite"
+parent = "Earth"
+mass = "1000 kg"
+radius = "3 m"
+orbit = { a = "7000 km" }
+engine = { isp = "320 s", propellant = "800 kg" }   # satellites and asteroids only
+
+[[body.maneuver]]
+time = "10 min"              # when the node fires
+prograde = 2336.8            # m/s; normal and radial are optional too
+```
+
+- **`engine`:** `isp` (default unit `s`) and `propellant` (default unit `kg`), both required.
+- **`[[body.maneuver]]`:** `time` is required. It is seconds from the scenario's start, a quantity such as
+  `"10 min"`, or an ISO-8601 date with a time zone (`"2026-01-01T12:00:00Z"`, which needs `epoch` to be
+  set). `prograde`, `normal` and `radial` default to 0 and take `m/s`. A node needs an engine, and nodes
+  already in the past when the scenario opens are dropped with a note in Events.
+- **`pause_before_burn`:** a top-level boolean, false by default.
+- Reset to start restores the propellant and the nodes.
 
 ## Project layout
 
@@ -170,6 +247,10 @@ src/spacesim/
     gravity.py      vectorised N-body accelerations
     integrators.py  leapfrog (symplectic) integrator
     kepler.py       orbital elements <-> state vectors
+    propulsion.py   engines, rocket equation
+    maneuvers.py    burns and manoeuvre nodes
+    prediction.py   predicted paths and their markers
+    tle.py          TLE parsing and SGP4 states
     hierarchy.py    sphere of influence: who orbits whom
     collisions.py   merges and impacts
     simulation.py   time warp and substepping
@@ -188,9 +269,10 @@ physics can be tested in milliseconds without a window. See [CONTRIBUTING.md](CO
 
 ## Roadmap
 
-- **Phase 3:** 3A friendly controls (done) and 3B spaceflight: burns, manoeuvres and TLE/NORAD import
-  (the `[tle]` extra is already declared for it).
-- **Phase 4:** asteroid belts, planetary rings and black-hole lensing.
+- **Phase 3:** done. 3A friendly controls and 3B spaceflight: burns, manoeuvres, predicted paths and
+  TLE/NORAD import.
+- **Phase 4:** asteroid belts, planetary rings and black-hole lensing, plus drag and J2 for imported
+  satellites.
 - **Phase 5:** polish, including dragging orbits and manoeuvre nodes directly in the 3D view.
 
 The full design is in [docs/superpowers/specs/2026-12-16-spacesim-v2-design.md](docs/superpowers/specs/2026-12-16-spacesim-v2-design.md).
