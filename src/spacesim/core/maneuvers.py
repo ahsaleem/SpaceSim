@@ -10,7 +10,13 @@ import numpy as np
 from spacesim.core.bodies import Body
 from spacesim.core.hierarchy import find_primary, osculating_elements
 from spacesim.core.kepler import _wrap, time_to_true_anomaly
-from spacesim.core.propulsion import Maneuver, burn_frame, delta_v_remaining, mass_after
+from spacesim.core.propulsion import (
+    Maneuver,
+    burn_frame,
+    check_dv_components,
+    delta_v_remaining,
+    mass_after,
+)
 from spacesim.core.units import G
 from spacesim.core.world import World
 
@@ -43,9 +49,10 @@ def apply_burn(world: World, body_id: int, prograde: float, normal: float, radia
     """Apply an impulsive burn in the body's burn frame, limited by its propellant."""
     if not all(math.isfinite(c) for c in (prograde, normal, radial)):
         raise ValueError("burn components must be finite numbers")
+    check_dv_components(prograde, normal, radial)
     body = world.get(body_id)
     row = world.index_of(body_id)
-    wanted = math.sqrt(prograde**2 + normal**2 + radial**2)
+    wanted = math.hypot(prograde, normal, radial)
     primary = find_primary(world, body_id)
     if primary is None:
         r_rel, v_rel = world.pos[row].copy(), world.vel[row].copy()

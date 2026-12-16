@@ -202,3 +202,9 @@ def test_planned_delta_v_sums_nodes(setup):
     schedule(body, Maneuver(10.0, prograde=3.0, normal=4.0))
     schedule(body, Maneuver(20.0, radial=5.0))
     assert planned_delta_v(body) == pytest.approx(10.0)
+
+
+def test_apply_burn_rejects_huge_delta_v_without_overflow(setup):
+    w, sat = setup[0], setup[-1]
+    with pytest.raises(ValueError, match="at most 10,000 km/s"):
+        apply_burn(w, sat, 1e200, 0.0, 0.0)

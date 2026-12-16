@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 from sgp4.api import Satrec, jday
@@ -133,7 +133,7 @@ def tle_epoch(rec: TleRecord) -> datetime:
     fr = sat.jdsatepochF
     days = (jd - 2440587.5) + fr  # days since the Unix epoch
     secs = round(days * 86400.0, 6)
-    return datetime.fromtimestamp(secs, tz=UTC)
+    return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=secs)
 
 
 def tle_state(rec: TleRecord, when: datetime) -> tuple[np.ndarray, np.ndarray]:

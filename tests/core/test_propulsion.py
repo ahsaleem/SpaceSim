@@ -102,3 +102,15 @@ def test_propellant_must_be_below_mass():
 def test_maneuvers_kept_sorted():
     b = Body("Sat", BodyKind.SATELLITE, 100.0, maneuvers=[Maneuver(5.0), Maneuver(1.0)])
     assert [m.time for m in b.maneuvers] == [1.0, 5.0]
+
+
+@pytest.mark.parametrize("value", [1e200, -1e200, 1.0000001e7])
+def test_maneuver_rejects_huge_components(value):
+    for field in ("prograde", "normal", "radial"):
+        with pytest.raises(ValueError, match="at most 10,000 km/s"):
+            Maneuver(0.0, **{field: value})
+
+
+def test_maneuver_dv_survives_the_largest_allowed_components():
+    m = Maneuver(0.0, 1e7, 1e7, -1e7)
+    assert m.dv == pytest.approx(1e7 * math.sqrt(3))

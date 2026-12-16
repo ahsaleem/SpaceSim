@@ -251,3 +251,9 @@ def test_bundled_leo_to_geo_reaches_geo():
     el = state_to_elements(mu, world.pos[si] - world.pos[ei], world.vel[si] - world.vel[ei])
     assert el.a == pytest.approx(42164e3, rel=0.01)
     assert el.e < 0.02
+
+
+def test_huge_delta_v_in_a_scenario_is_a_readable_error():
+    node = '[[body.maneuver]]\ntime = 7200\nprograde = "1e200 m/s"\n'
+    with pytest.raises(ScenarioError, match="10,000 km/s"):
+        _scn(_craft(nodes=node))

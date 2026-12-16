@@ -165,18 +165,25 @@ def test_predictor_copy_excludes_other_test_particles():
     assert len(w) == 53
 
 
-def test_advance_respects_wall_budget():
+def test_advance_respects_wall_budget(fake_clock):
+    w, _, craft = earth_and_craft(r=4.0e8, v=[0, 1000.0, 0])
+    p = Predictor(Simulation(w, max_dt=1.0), craft)
+    fake_clock(0.001)  # every clock read costs 1 ms
+    done = p.advance(0.004)
+    steps = len(p.path.times) - 1
+    assert done is False and not p.path.done
+    assert 1 <= steps <= 4  # stops once the 4 ms are spent, at most one step over
+
+
+def test_advance_wall_budget_real_clock_sanity():
     w, _, craft = earth_and_craft(r=4.0e8, v=[0, 1000.0, 0])
     for k in range(1000):
         w.add(Body(f"Sat {k}", "satellite", 10.0, parent_id=0), [R0 + 1e4 * (k + 1), 0, 0],
               [0, 7000.0, 0])
     p = Predictor(Simulation(w, max_dt=1.0), craft)
     started = time.perf_counter()
-    done = p.advance(0.004)
-    elapsed = time.perf_counter() - started
-    assert done is False and not p.path.done
-    assert elapsed < 0.004 + 0.005
-    assert len(p.path.times) > 1
+    p.advance(0.004)
+    assert time.perf_counter() - started < 0.1  # coarse: 25x the budget
 
 
 def test_step_cap_ends_prediction(monkeypatch):

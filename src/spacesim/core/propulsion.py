@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 G0 = 9.80665  # m/s^2, standard gravity
+MAX_DV_COMPONENT = 1e7  # m/s; larger components are rejected as garbage
 
 
 @dataclass
@@ -20,6 +21,11 @@ class Engine:
             raise ValueError(f"engine: propellant must be finite and >= 0, got {self.propellant}")
 
 
+def check_dv_components(*components: float) -> None:
+    if any(abs(c) > MAX_DV_COMPONENT for c in components):
+        raise ValueError("Delta-v components must be at most 10,000 km/s")
+
+
 @dataclass(frozen=True)
 class Maneuver:
     time: float  # s
@@ -31,10 +37,11 @@ class Maneuver:
         for name in ("time", "prograde", "normal", "radial"):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"maneuver: {name} must be finite, got {getattr(self, name)}")
+        check_dv_components(self.prograde, self.normal, self.radial)
 
     @property
     def dv(self) -> float:
-        return math.sqrt(self.prograde**2 + self.normal**2 + self.radial**2)
+        return math.hypot(self.prograde, self.normal, self.radial)
 
 
 def delta_v_remaining(mass: float, engine: Engine | None) -> float:

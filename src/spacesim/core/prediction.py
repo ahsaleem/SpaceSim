@@ -40,6 +40,7 @@ class Marker:
     time: float
     offset: np.ndarray  # m, from the reference body
     body_name: str = ""
+    segment: int = 0  # for apsides: the segment (burns fired before it) the marker belongs to
 
 
 @dataclass(frozen=True)
@@ -196,8 +197,35 @@ class Predictor:
             elif r1 > r0 and r1 >= r2:
                 kind = MarkerKind.APOAPSIS
             else:
-                return
-            p.markers.append(Marker(kind, p.times[-2], p.offsets[-2]))
+                kind = None
+            if kind is not None:
+                p.markers.append(Marker(kind, p.times[-2], p.offsets[-2], segment=seg))
+        self._boundary_apsides()
+
+    def _boundary_apsides(self) -> None:
+        """Apsides that sit exactly on a burn sample, judged inside the segment they belong to.
+
+        A burn's sample closes one segment and opens the next. It is the segment's Pe if the
+        radius grows away from it (at the start) or shrinks into it (at the end), an Ap if the
+        opposite. The path start and the horizon end are never marked.
+        """
+        p = self.path
+        seg, radii = p.segment, self._radii
+        n = len(seg)
+        # The sample after a burn's opening sample: the opening one is the new segment's start.
+        if n >= 3 and seg[-3] != seg[-2] == seg[-1] and p.times[-3] == p.times[-2]:
+            r0, r1 = radii[-2], radii[-1]
+            if r1 > r0:
+                p.markers.append(Marker(MarkerKind.PERIAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
+            elif r1 < r0:
+                p.markers.append(Marker(MarkerKind.APOAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
+        # The burn's closing sample, once its opening twin is appended: the old segment's end.
+        if n >= 3 and seg[-3] == seg[-2] != seg[-1] and p.times[-2] == p.times[-1]:
+            r0, r1 = radii[-3], radii[-2]
+            if r1 > r0:
+                p.markers.append(Marker(MarkerKind.APOAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
+            elif r1 < r0:
+                p.markers.append(Marker(MarkerKind.PERIAPSIS, p.times[-2], p.offsets[-2], segment=seg[-2]))
 
     def _consume_events(self) -> None:
         events = self.sim.events

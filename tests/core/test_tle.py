@@ -126,3 +126,17 @@ def test_non_ascii_digit_gives_error_not_exception(where):
     recs, errs = parse_tle_text(f"{l1}\n{L2}\n{ISS}")
     assert len(recs) == 1
     assert len(errs) == 1 and errs[0].startswith("line ")
+
+
+def _with_checksum(line: str) -> str:
+    total = sum(int(c) if c.isdigit() else (1 if c == "-" else 0) for c in line[:68])
+    return line[:68] + str(total % 10)
+
+
+def test_pre_1970_epoch_does_not_raise():
+    # Vanguard 1-style element set with a 1965 epoch (negative Unix time: OSError on Windows)
+    l1 = _with_checksum("1 00005U 58002B   65001.50000000  .00000023  00000-0  28098-4 0  4753")
+    l2 = _with_checksum("2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667")
+    recs, errs = parse_tle_text(f"VANGUARD 1\n{l1}\n{l2}\n")
+    assert errs == []
+    assert tle_epoch(recs[0]) == datetime(1965, 1, 1, 12, tzinfo=UTC)
