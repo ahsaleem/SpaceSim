@@ -106,3 +106,23 @@ def test_equatorial_to_ecliptic_rotates_pole():
     out = equatorial_to_ecliptic(np.array([0.0, 0.0, 1.0]))
     assert np.allclose(out, [0.0, np.sin(OBLIQUITY_J2000), np.cos(OBLIQUITY_J2000)])
     assert np.allclose(equatorial_to_ecliptic(np.array([1.0, 0.0, 0.0])), [1, 0, 0])
+
+
+def _fix_checksum(line: str) -> str:
+    body = line[:68]
+    total = sum(int(c) if c in "0123456789" else (1 if c == "-" else 0) for c in body)
+    return body + str(total % 10) + line[69:]
+
+
+@pytest.mark.parametrize("where", ["body", "checksum", "catalogue"])
+def test_non_ascii_digit_gives_error_not_exception(where):
+    l1 = L1
+    if where == "body":
+        l1 = L1[:30] + "\u00b2" + L1[31:]
+    elif where == "checksum":
+        l1 = L1[:68] + "\u00b2"
+    else:
+        l1 = L1[:2] + "\u00b2" + L1[3:]
+    recs, errs = parse_tle_text(f"{l1}\n{L2}\n{ISS}")
+    assert len(recs) == 1
+    assert len(errs) == 1 and errs[0].startswith("line ")

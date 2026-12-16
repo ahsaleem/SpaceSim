@@ -23,6 +23,7 @@ SGP4_ERRORS = {
 }
 
 _MIN_LEN = 69
+_DIGITS = "0123456789"
 
 
 class TleError(ValueError):
@@ -43,11 +44,16 @@ class TleRecord:
 def _checksum(line: str) -> int:
     total = 0
     for c in line[:68]:
-        if c.isdigit():
+        if c in _DIGITS:
             total += int(c)
         elif c == "-":
             total += 1
     return total % 10
+
+
+def _is_ascii_int(field: str) -> bool:
+    field = field.strip()
+    return bool(field) and all(c in _DIGITS for c in field)
 
 
 def _check_set(line1: str, line2: str) -> str | None:
@@ -55,9 +61,9 @@ def _check_set(line1: str, line2: str) -> str | None:
     for label, ln in (("1", line1), ("2", line2)):
         if len(ln) < _MIN_LEN:
             return f"line {label} is too short ({len(ln)} characters, need {_MIN_LEN})"
-        if not ln[68].isdigit() or int(ln[68]) != _checksum(ln):
+        if ln[68] not in _DIGITS or int(ln[68]) != _checksum(ln):
             return f"line {label} checksum mismatch"
-    if not line1[2:7].strip().isdigit() or not line2[2:7].strip().isdigit():
+    if not (_is_ascii_int(line1[2:7]) and _is_ascii_int(line2[2:7])):
         return "catalogue number is not numeric"
     if line1[2:7] != line2[2:7]:
         return "catalogue numbers of line 1 and line 2 differ"
@@ -93,12 +99,17 @@ def parse_tle_text(text: str) -> tuple[list[TleRecord], list[str]]:
             k += 1
             continue
         line2 = lines[k + 1][1]
-        problem = _check_set(line1, line2)
+        try:
+            problem = _check_set(line1, line2)
+            if problem is None:
+                rec = TleRecord(name or f"NORAD {int(line1[2:7])}", line1, line2)
+        except Exception as exc:  # noqa: BLE001 - one bad set must not abort the parse
+            problem = f"invalid element set ({exc})"
         k += 2
         if problem:
             errors.append(f"line {n}: {problem}")
             continue
-        records.append(TleRecord(name or f"NORAD {int(line1[2:7])}", line1, line2))
+        records.append(rec)
     return records, errors
 
 
