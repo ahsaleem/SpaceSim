@@ -75,3 +75,39 @@ def test_fixed_direction_angles_round_trip():
 
     d = panels.angles_to_direction(*panels.direction_to_angles((0.0, 1.0, 0.0)))
     assert max(abs(a - b) for a, b in zip(d, (0.0, 1.0, 0.0), strict=True)) < 1e-9
+
+
+def test_parse_intensity_percent_accepts_percent_sign_and_clamps():
+    import pytest
+
+    from spacesim.app.settings import parse_intensity_percent as parse
+
+    assert parse("150") == pytest.approx(1.5)
+    assert parse(" 200 % ") == pytest.approx(2.0)
+    assert parse("1") == pytest.approx(0.3)
+    assert parse("9999") == pytest.approx(5.0)
+
+
+def test_parse_intensity_percent_rejects_garbage():
+    import pytest
+
+    from spacesim.app.settings import parse_intensity_percent as parse
+
+    for bad in ("", "bright", "nan", "inf", "%"):
+        with pytest.raises(ValueError, match="percentage"):
+            parse(bad)
+
+
+def test_set_trail_length_same_capacity_keeps_trails():
+    from spacesim.app import panels
+    from spacesim.app.state import AppState
+    from spacesim.core.scenario import load_scenario
+    from spacesim.paths import SCENARIO_DIR
+    from spacesim.render.camera import OrbitCamera
+    from spacesim.render.trails import Trails
+
+    path = SCENARIO_DIR / "earth_moon.toml"
+    state = AppState(load_scenario(path), path, OrbitCamera(), RenderOptions(), Trails())
+    old = state.trails
+    panels.set_trail_length(state, 400)
+    assert state.trails is old

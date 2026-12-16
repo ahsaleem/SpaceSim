@@ -20,6 +20,22 @@ MIN_PX_RANGE = (0.0, 32.0)
 TRAIL_LENGTH_RANGE = (10, 5000)
 
 
+def parse_intensity_percent(text: str) -> float:
+    """Light intensity fraction from typed text like "150" or "150 %", clamped to 30-500 %.
+
+    Raises ValueError with a readable message for anything that is not a finite number.
+    """
+    cleaned = text.strip().removesuffix("%").strip()
+    try:
+        pct = float(cleaned)
+    except ValueError:
+        raise ValueError(f"'{text.strip()}' is not a percentage") from None
+    if not math.isfinite(pct):
+        raise ValueError(f"'{text.strip()}' is not a percentage")
+    lo, hi = INTENSITY_RANGE
+    return min(max(pct / 100.0, lo), hi)
+
+
 def _num(v) -> float | None:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         return None

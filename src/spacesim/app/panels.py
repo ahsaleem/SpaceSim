@@ -23,6 +23,7 @@ from spacesim.app.settings import (
     INTENSITY_RANGE,
     MIN_PX_RANGE,
     TRAIL_LENGTH_RANGE,
+    parse_intensity_percent,
 )
 from spacesim.app.state import AppState, Pending
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
@@ -451,11 +452,12 @@ def angles_to_direction(azimuth_deg: float, elevation_deg: float) -> tuple[float
 
 def set_trail_length(state: AppState, length: int) -> None:
     """Change the trail capacity; the old trails are replaced by empty ones of the new size."""
-    if length != state.options.trail_length:
-        state.options.trail_length = length
+    state.options.trail_length = length
+    if state.trails.capacity != length:
         state.trails = Trails(length)
 
 
+_intensity_edit: dict = {"text": None, "error": ""}
 _custom_colour = {"on": False}  # the user picked "Custom" (even if the colour equals a preset)
 
 
@@ -474,9 +476,25 @@ def lighting_panel(state: AppState) -> None:
     pct = opts.light_intensity * 100.0
     lo, hi = INTENSITY_RANGE[0] * 100.0, INTENSITY_RANGE[1] * 100.0
     changed, pct = imgui.slider_float("Intensity (%)", pct, lo, hi, "%.0f")
-    typed, pct = imgui.input_float("Intensity typed (%)", pct, 0.0, 0.0, "%.0f")
-    if changed or typed:
-        opts.light_intensity = min(max(pct, lo), hi) / 100.0
+    if changed:
+        opts.light_intensity = pct / 100.0
+        _intensity_edit["text"] = None
+    # typed value: committed on Enter or when the field loses focus, never per keystroke
+    shown = _intensity_edit["text"] if _intensity_edit["text"] is not None else f"{pct:.0f}"
+    entered, text = imgui.input_text(
+        "Exact (%)", shown, imgui.InputTextFlags_.enter_returns_true
+    )
+    if imgui.is_item_active():
+        _intensity_edit["text"] = text
+    if entered or imgui.is_item_deactivated_after_edit():
+        try:
+            opts.light_intensity = parse_intensity_percent(text)
+            _intensity_edit["error"] = ""
+        except ValueError as err:
+            _intensity_edit["error"] = str(err)
+        _intensity_edit["text"] = None
+    if _intensity_edit["error"]:
+        imgui.text_colored(ERROR_COLOR, _intensity_edit["error"])
 
     current = _temperature_name(opts.light_color)
     if imgui.begin_combo("Colour", current):
@@ -522,4 +540,8 @@ def lighting_panel(state: AppState) -> None:
         "Trail length", opts.trail_length, TRAIL_LENGTH_RANGE[0], TRAIL_LENGTH_RANGE[1]
     )
     if changed:
-        set_trail_length(state, length)
+        opts.trail_length = length  # the Trails are rebuilt on release, not on every drag step
+    if imgui.is_item_deactivated_after_edit() or (
+        changed and not imgui.is_item_active()  # typed (ctrl-click) or keyboard edit
+    ):
+        set_trail_length(state, opts.trail_length)
