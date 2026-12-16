@@ -22,3 +22,21 @@ def sun_earth_moon_iss() -> World:
     _add_orbiting(w, Body("Moon", "moon", M_MOON, 1.7374e6), earth, 3.844e8)
     _add_orbiting(w, Body("ISS", "satellite", 4.2e5, 50.0), earth, 6.778e6)
     return w
+
+
+@pytest.fixture(scope="session")
+def _gl_available() -> bool:
+    try:
+        import moderngl
+
+        ctx = moderngl.create_standalone_context()
+    except Exception:  # noqa: BLE001 - moderngl raises bare Exception when GL is unavailable
+        return False
+    ctx.release()
+    return True
+
+
+@pytest.fixture(autouse=True)
+def _skip_without_gl(request: pytest.FixtureRequest) -> None:
+    if request.node.get_closest_marker("gl") and not request.getfixturevalue("_gl_available"):
+        pytest.skip("no OpenGL context available")

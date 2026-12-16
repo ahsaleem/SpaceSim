@@ -1,0 +1,291 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from spacesim.app import commands
+from spacesim.app.state import AppState
+from spacesim.core.bodies import Body
+from spacesim.core.hierarchy import find_primary
+from spacesim.core.kepler import OrbitalElements
+from spacesim.core.scenario import load_scenario
+from spacesim.render.camera import OrbitCamera
+from spacesim.render.renderer import RenderOptions
+from spacesim.render.trails import Trails
+
+
+@pytest.fixture
+def state():
+    sc = load_scenario("scenarios/earth_moon.toml")
+    s = AppState(sc, Path("scenarios/earth_moon.toml"), OrbitCamera(), RenderOptions(), Trails())
+    commands.focus(s, sc.simulation.world.find("Earth").id)
+    return s
+
+
+def w(s):
+    return s.scenario.simulation.world
+
+
+def test_focus_sets_min_distance(state):
+    assert state.camera.min_distance == pytest.approx(1.05 * 6.371e6)
+
+
+def test_removing_focused_and_selected_body_retargets_parent(state):  # Review Focus 1
+    moon = w(state).find("Moon").id
+    commands.focus(state, moon)
+    commands.select(state, moon)
+    commands.remove_body(state, moon)
+    commands.sync_after_world_change(state)
+    assert state.selected_id is None and state.camera.target_id == w(state).find("Earth").id
+
+
+def test_absorbed_target_follows_absorber(state):  # Review Focus 1
+    iss = w(state).find("ISS")
+    earth = w(state).find("Earth")
+    commands.focus(state, iss.id)
+    i = w(state).index_of(iss.id)
+    w(state).pos[i] = w(state).pos[w(state).index_of(earth.id)] + [1e6, 0, 0]  # inside Earth
+    state.scenario.simulation.step(1.0)
+    commands.sync_after_world_change(state)
+    assert state.camera.target_id == earth.id and "ISS" in state.status
+
+
+def test_warp_steps_clamp(state):
+    for _ in range(20):
+        commands.warp_up(state)
+    assert state.scenario.simulation.time_warp == 1e7
+    for _ in range(20):
+        commands.warp_down(state)
+    assert state.scenario.simulation.time_warp == 0.1
+
+
+def test_warp_moves_to_nearest_step_from_off_step_value(state):
+    state.scenario.simulation.time_warp = 50.0
+    commands.warp_up(state)
+    assert state.scenario.simulation.time_warp == 100
+    state.scenario.simulation.time_warp = 50.0
+    commands.warp_down(state)
+    assert state.scenario.simulation.time_warp == 10
+
+
+def test_focus_resets_distance_only_when_out_of_range(state):
+    moon = w(state).find("Moon")
+    state.camera.distance = 1e7  # inside [1.05 r, 1000 r] for the Moon
+    commands.focus(state, moon.id)
+    assert state.camera.distance == 1e7
+    state.camera.distance = 1e13
+    commands.focus(state, moon.id)
+    assert state.camera.distance == pytest.approx(4 * moon.radius)
+
+
+def test_focus_default_picks_first_star_or_planet(state):
+    state.camera.target_id = None
+    commands.focus_default(state)
+    assert state.camera.target_id == w(state).find("Earth").id
+
+
+def test_sync_reports_last_of_several_new_events(state):
+    world = w(state)
+    earth = world.find("Earth")
+    for name in ("ISS", "Moon"):
+        world.pos[world.index_of(world.find(name).id)] = world.pos[
+            world.index_of(earth.id)
+        ] + [1e6, 0, 0]
+    world.invalidate()
+    state.scenario.simulation.step(1.0)
+    events = state.scenario.simulation.events
+    assert len(events) == 2
+    commands.sync_after_world_change(state)
+    last = events[-1]
+    assert state.status == f"{last.absorbed_name} collided with {last.absorber_name}"
+    assert state.seen_events == 2
+
+
+def test_remove_body_clears_selection_and_forgets_trail(state):
+    moon = w(state).find("Moon").id
+    state.trails.record(w(state))
+    commands.select(state, moon)
+    commands.remove_body(state, moon)
+    assert state.selected_id is None
+    assert len(state.trails.points(moon)) == 0
+    assert w(state).find("Moon") is None
+    assert "Moon" in state.status
+
+
+def _drawn(s, ids):
+    """A renderer-style last_draw: centres relative to the camera target, true radii."""
+    world = w(s)
+    origin = world.pos[world.index_of(s.camera.target_id)]
+    return {
+        i: (world.pos[world.index_of(i)] - origin, world.get(i).radius)
+        for i in ids
+    }
+
+
+def test_pick_centre_hits_focused_body_and_empty_corner_misses(state):
+    earth = w(state).find("Earth").id
+    drawn = _drawn(state, [b.id for b in w(state).bodies])
+    assert commands.pick_body(state, drawn, 400, 300, 800, 600) == earth
+    assert commands.pick_body(state, drawn, 2, 2, 800, 600) is None
+    assert commands.pick_body(state, drawn, 400, 300, 0, 600) is None
+
+
+def test_pick_off_centre_body_maps_row_back_to_id(state):
+    moon = w(state).find("Moon").id
+    commands.focus(state, w(state).find("Earth").id)
+    state.camera.distance = 1e9  # Earth and Moon both in view
+    drawn = _drawn(state, [b.id for b in w(state).bodies])
+    labels = {name: (x, y) for name, x, y in commands.label_positions(state, drawn, 800, 600)}
+    x, y = labels["Moon"]
+    assert commands.pick_body(state, drawn, x, y, 800, 600) == moon
+
+
+def test_labels_skip_bodies_behind_camera_and_empty_viewport(state):
+    world = w(state)
+    earth = world.find("Earth").id
+    drawn = _drawn(state, [earth])
+    behind = 2 * state.camera.eye_offset()
+    drawn[world.find("Moon").id] = (behind, 1.0)
+    names = [n for n, _, _ in commands.label_positions(state, drawn, 800, 600)]
+    assert names == ["Earth"]
+    assert commands.label_positions(state, drawn, 0, 0) == []
+
+
+def test_labels_hide_tiny_bodies_in_a_crowd(state):
+    from spacesim.core.bodies import Body
+
+    world = w(state)
+    earth_pos = world.pos[world.index_of(world.find("Earth").id)]
+    for k in range(55):
+        world.add(Body(f"debris{k}", "asteroid", 1.0, 1.0), earth_pos + [7e6 + k * 1e4, 0, 0], [0, 0, 0])
+    drawn = _drawn(state, [b.id for b in world.bodies])
+    names = [n for n, _, _ in commands.label_positions(state, drawn, 800, 600)]
+    assert "Earth" in names and not any(n.startswith("debris") for n in names)
+    few = {i: drawn[i] for i in list(drawn)[-10:]}
+    assert len(commands.label_positions(state, few, 800, 600)) == 10
+
+
+def test_add_body_around_moon(state):
+    moon = w(state).find("Moon").id
+    bid = commands.add_body(
+        state,
+        Body("Probe", "satellite", 10.0, 1.0, parent_id=moon),
+        moon,
+        OrbitalElements.from_a(2.5e6, 0.0),
+    )
+    d = w(state).pos[w(state).index_of(bid)] - w(state).pos[w(state).index_of(moon)]
+    assert np.linalg.norm(d) == pytest.approx(2.5e6) and state.selected_id == bid
+    assert w(state).get(bid).parent_id == moon
+
+
+def test_apply_elements_replaces_orbit(state):
+    iss = w(state).find("ISS").id
+    earth = w(state).find("Earth").id
+    commands.apply_elements(state, iss, OrbitalElements.from_a(1.0e7, 0.0))
+    d = w(state).pos[w(state).index_of(iss)] - w(state).pos[w(state).index_of(earth)]
+    assert np.linalg.norm(d) == pytest.approx(1.0e7)
+
+
+def test_apply_elements_without_parent_raises(state):
+    earth = w(state).find("Earth").id
+    with pytest.raises(ValueError):
+        commands.apply_elements(state, earth, OrbitalElements.from_a(1.0e7, 0.0))
+
+
+def test_open_broken_scenario_keeps_current(state, tmp_path):
+    bad = tmp_path / "bad.toml"
+    bad.write_text('name = "x"\n[[body]]\nname = "A"\n')
+    before = state.scenario
+    assert commands.open_scenario(state, bad) is False
+    assert state.scenario is before and "bad.toml" in state.status
+
+
+def test_open_missing_file_keeps_current(state, tmp_path):
+    before = state.scenario
+    assert commands.open_scenario(state, tmp_path / "nope.toml") is False
+    assert state.scenario is before and "nope.toml" in state.status
+
+
+def test_save_then_open_round_trip(state, tmp_path):
+    p = tmp_path / "s.toml"
+    commands.save_scenario_as(state, p)
+    assert state.scenario_path == p and "s.toml" in state.status
+    assert commands.open_scenario(state, p) is True and w(state).find("Lunar Orbiter") is not None
+
+
+def test_open_resets_session_state_and_keeps_warp(state, tmp_path):
+    p = tmp_path / "s.toml"
+    commands.save_scenario_as(state, p)
+    old_trails = state.trails
+    state.scenario.simulation.time_warp = 1e5
+    state.selected_id = w(state).find("Moon").id
+    state.seen_events = 3
+    assert commands.open_scenario(state, p) is True
+    assert state.trails is not old_trails
+    assert state.selected_id is None and state.seen_events == 0
+    assert state.scenario.simulation.time_warp == 1e5
+    assert state.camera.target_id == w(state).find("Earth").id
+
+
+def test_add_then_save_then_open_keeps_new_satellite(state, tmp_path):
+    moon = w(state).find("Moon").id
+    commands.add_body(
+        state,
+        Body("Probe", "satellite", 10.0, 1.0),
+        moon,
+        OrbitalElements.from_a(2.5e6, 0.1, 0.3),
+    )
+    p = tmp_path / "s.toml"
+    commands.save_scenario_as(state, p)
+    assert commands.open_scenario(state, p) is True
+    probe = w(state).find("Probe")
+    assert probe is not None and w(state).get(probe.parent_id).name == "Moon"
+
+
+def test_toggle_pause(state):
+    commands.toggle_pause(state)
+    assert state.scenario.simulation.paused is True
+    commands.toggle_pause(state)
+    assert state.scenario.simulation.paused is False
+
+
+def test_parent_elements_use_parent_frame_not_primary(state):
+    # parent_id (Moon) differs from the SOI primary (Earth); Apply must keep the position
+    # relative to parent_id when the elements come from parent_elements.
+    wd = w(state)
+    sat = wd.find("ISS")
+    moon = wd.find("Moon").id
+    assert find_primary(wd, sat.id) != moon
+    sat.parent_id = moon
+    i, j = wd.index_of(sat.id), wd.index_of(moon)
+    before = wd.pos[i] - wd.pos[j]
+    el = commands.parent_elements(state, sat.id)
+    commands.apply_elements(state, sat.id, el)
+    after = wd.pos[wd.index_of(sat.id)] - wd.pos[wd.index_of(moon)]
+    assert after == pytest.approx(before, rel=1e-6, abs=1e-3)
+
+
+def test_light_parent_is_rejected(state):
+    iss = w(state).find("ISS").id
+    probe = Body("Probe", "satellite", 10.0, 1.0)
+    with pytest.raises(ValueError, match="too light to orbit"):
+        commands.add_body(state, probe, iss, OrbitalElements.from_a(1e5, 0.0))
+    other = w(state).find("GPS-1").id
+    w(state).get(other).parent_id = iss
+    with pytest.raises(ValueError, match="too light to orbit"):
+        commands.apply_elements(state, other, OrbitalElements.from_a(1e5, 0.0))
+
+
+def test_open_binary_file_keeps_current_world(state, tmp_path):
+    bad = tmp_path / "pic.jpg"
+    bad.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x80\x81")
+    before = state.scenario
+    assert commands.open_scenario(state, bad) is False
+    assert state.scenario is before and "pic.jpg" in state.status
+
+
+def test_pick_ignores_ids_no_longer_in_the_world(state):
+    drawn = _drawn(state, [b.id for b in w(state).bodies])
+    earth = w(state).find("Earth").id
+    stale = {**drawn, 9999: (drawn[earth][0], drawn[earth][1] * 2)}  # bigger, same centre
+    assert commands.pick_body(state, stale, 400, 300, 800, 600) == earth

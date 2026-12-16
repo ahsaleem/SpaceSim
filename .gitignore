@@ -18,3 +18,6 @@ ENV/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+
+# hello_imgui window layout settings
+SpaceSim.ini
