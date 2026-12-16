@@ -117,3 +117,18 @@ def test_edits_counts_invalidations_not_stepping():
     sim.advance(5.0)
     sim.run_until(w.time + 50.0, 10**6)
     assert w.edits == before + 1
+
+
+def test_add_many_matches_repeated_add():
+    from spacesim.core.bodies import Body
+    from spacesim.core.world import World
+
+    one, many = World(), World()
+    specs = [(Body(f"b{i}", "satellite", 1.0, 1.0), [i, 0, 0], [0, i, 0]) for i in range(3)]
+    for b, p, v in specs:
+        one.add(Body(b.name, "satellite", 1.0, 1.0), p, v)
+    ids = many.add_many([b for b, _, _ in specs], [p for _, p, _ in specs], [v for _, _, v in specs])
+    assert ids == [b.id for b in one.bodies]
+    assert (many.pos == one.pos).all() and (many.vel == one.vel).all()
+    assert many.index_of(ids[2]) == 2 and many.add(Body("x", "satellite", 1.0, 1.0), [0, 0, 0], [0, 0, 0]) == 3
+    assert many.add_many([], [], []) == []

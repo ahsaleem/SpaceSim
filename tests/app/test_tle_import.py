@@ -1,0 +1,227 @@
+"""TLE import: URLs, fetching (fake opener, no network) and adding satellites."""
+
+from __future__ import annotations
+
+import io
+import math
+import urllib.error
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from spacesim.app import tle_import
+from spacesim.app.state import AppState
+from spacesim.app.tle_import import (
+    FetchError,
+    celestrak_url,
+    default_parent,
+    fetch_text,
+    import_records,
+)
+from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.scenario import load_scenario
+from spacesim.core.tle import OBLIQUITY_J2000, parse_tle_text, tle_epoch
+from spacesim.core.world import World
+from spacesim.paths import SCENARIO_DIR
+from spacesim.render.camera import OrbitCamera
+from spacesim.render.renderer import RenderOptions
+from spacesim.render.trails import Trails
+
+ISS = (
+    "ISS (ZARYA)\n"
+    "1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927\n"
+    "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537\n"
+)
+
+
+def _state() -> AppState:
+    path = SCENARIO_DIR / "earth_moon.toml"
+    s = AppState(load_scenario(path), Path(path), OrbitCamera(), RenderOptions(), Trails())
+    s.take_snapshot()
+    return s
+
+
+def _iss():
+    recs, errs = parse_tle_text(ISS)
+    assert not errs
+    return recs
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _opener(body: str):
+    def opener(request, timeout):
+        assert request.get_header("User-agent") == "SpaceSim"
+        return _Resp(body.encode())
+
+    return opener
+
+
+def test_celestrak_url_forms():
+    assert celestrak_url(norad_id=25544) == (
+        "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=tle"
+    )
+    assert celestrak_url(group="stations") == (
+        "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=tle"
+    )
+
+
+def test_celestrak_url_needs_exactly_one():
+    with pytest.raises(ValueError):
+        celestrak_url()
+    with pytest.raises(ValueError):
+        celestrak_url(norad_id=1, group="gps-ops")
+
+
+def test_fetch_text_returns_body():
+    assert fetch_text("http://x", opener=_opener(ISS)) == ISS
+
+
+def test_fetch_text_offline_is_readable_error():
+    def opener(request, timeout):
+        raise urllib.error.URLError("no route")
+
+    with pytest.raises(FetchError, match="Could not reach CelesTrak: no route"):
+        fetch_text("http://x", opener=opener)
+
+
+def test_fetch_text_http_error():
+    def opener(request, timeout):
+        raise urllib.error.HTTPError("http://x", 503, "Service Unavailable", {}, None)
+
+    with pytest.raises(FetchError, match="Could not reach CelesTrak: HTTP 503"):
+        fetch_text("http://x", opener=opener)
+
+
+def test_fetch_text_timeout():
+    def opener(request, timeout):
+        raise TimeoutError("timed out")
+
+    with pytest.raises(FetchError, match="timed out"):
+        fetch_text("http://x", opener=opener)
+
+
+def test_fetch_text_no_gp_data():
+    with pytest.raises(FetchError, match="no satellites for that query"):
+        fetch_text("http://x", opener=_opener("No GP data found"))
+
+
+def test_import_adds_satellites_around_earth():
+    s = _state()
+    world = s.scenario.simulation.world
+    earth = world.find("Earth")
+    assert s.scenario.epoch is None
+    report = import_records(s, _iss(), earth.id)
+    assert report.epoch_set and len(report.added) == 1 and not report.errors
+    body = world.get(report.added[0])
+    assert body.kind is BodyKind.SATELLITE and body.parent_id == earth.id
+    rel = world.pos[world.index_of(body.id)] - world.pos[world.index_of(earth.id)]
+    assert 6.6e6 < np.linalg.norm(rel) < 6.8e6
+    assert s.dirty
+    assert s.scenario.epoch.year == 2008 and s.scenario.epoch.tzinfo is not None
+
+
+def test_import_keeps_existing_epoch():
+    s = _state()
+    epoch = datetime(2008, 9, 20, 12, 0, tzinfo=UTC)
+    s.scenario.epoch = epoch
+    report = import_records(s, _iss(), s.scenario.simulation.world.find("Earth").id)
+    assert not report.epoch_set and s.scenario.epoch == epoch
+
+
+def test_import_epoch_accounts_for_world_time():
+    s = _state()
+    world = s.scenario.simulation.world
+    world.time = 1000.0
+    import_records(s, _iss(), world.find("Earth").id)
+    got = s.scenario.epoch.timestamp() + 1000.0
+    assert got == pytest.approx(tle_epoch(_iss()[0]).timestamp())
+
+
+def test_import_ecliptic_rotates():
+    eq, ec = _state(), _state()
+    ec.scenario.frame = "ecliptic"
+    when = datetime(2008, 9, 20, 12, 0, tzinfo=UTC)
+    eq.scenario.epoch = ec.scenario.epoch = when
+    rel = []
+    for s in (eq, ec):
+        w = s.scenario.simulation.world
+        earth = w.find("Earth")
+        rep = import_records(s, _iss(), earth.id)
+        rel.append(w.pos[w.index_of(rep.added[0])] - w.pos[w.index_of(earth.id)])
+    c, sn = math.cos(OBLIQUITY_J2000), math.sin(OBLIQUITY_J2000)
+    x, y, z = rel[0]
+    expected = np.array([x, c * y + sn * z, -sn * y + c * z])
+    assert np.allclose(rel[1], expected, rtol=1e-9, atol=1e-3)
+
+
+def test_import_adds_parent_velocity():
+    s = _state()
+    w = s.scenario.simulation.world
+    earth = w.find("Earth")
+    rep = import_records(s, _iss(), earth.id)
+    rel_v = w.vel[w.index_of(rep.added[0])] - w.vel[w.index_of(earth.id)]
+    assert 7e3 < np.linalg.norm(rel_v) < 8e3
+
+
+def test_import_caps_at_max(monkeypatch):
+    monkeypatch.setattr(tle_import, "MAX_IMPORT", 2)
+    s = _state()
+    rec = _iss()[0]
+    report = import_records(s, [rec, rec, rec], s.scenario.simulation.world.find("Earth").id)
+    assert report.skipped == 1 and len(report.added) == 2
+
+
+def test_import_unique_names():
+    s = _state()
+    earth = s.scenario.simulation.world.find("Earth").id
+    import_records(s, _iss(), earth)
+    import_records(s, _iss(), earth)
+    names = [b.name for b in s.scenario.simulation.world.bodies]
+    assert names.count("ISS (ZARYA)") == 1 and "ISS (ZARYA) 2" in names
+
+
+def test_import_empty_leaves_epoch_alone():
+    s = _state()
+    report = import_records(s, [], s.scenario.simulation.world.find("Earth").id)
+    assert report.added == [] and s.scenario.epoch is None and not report.epoch_set
+    assert not s.dirty
+
+
+def test_import_collects_propagation_errors():
+    s = _state()
+    s.scenario.epoch = datetime(2008, 9, 20, tzinfo=UTC)
+    rec = _iss()[0]
+    s.scenario.simulation.world.time = 1e12  # far past the date range
+    report = import_records(s, [rec], s.scenario.simulation.world.find("Earth").id)
+    assert report.added == [] and len(report.errors) == 1
+
+
+def test_import_many_is_fast():
+    import time
+
+    s = _state()
+    rec = _iss()[0]
+    t0 = time.perf_counter()
+    report = import_records(s, [rec] * 1000, s.scenario.simulation.world.find("Earth").id)
+    assert len(report.added) == 1000
+    assert time.perf_counter() - t0 < 2.0
+
+
+def test_default_parent_prefers_earth_then_planet_then_none():
+    w = World()
+    assert default_parent(w) is None
+    w.add(Body("Sun", "star", 2e30, 7e8), [0, 0, 0], [0, 0, 0])
+    assert default_parent(w) is None
+    mars = w.add(Body("Mars", "planet", 6e23, 3e6), [1e11, 0, 0], [0, 0, 0])
+    assert default_parent(w) == mars
+    earth = w.add(Body("Earth", "planet", 6e24, 6e6), [2e11, 0, 0], [0, 0, 0])
+    assert default_parent(w) == earth

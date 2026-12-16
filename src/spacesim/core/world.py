@@ -33,6 +33,24 @@ class World:
         self.invalidate()
         return body.id
 
+    def add_many(self, bodies: list[Body], pos, vel) -> list[int]:
+        """Add several bodies with one array copy (add() in a loop is quadratic). Returns ids."""
+        if not bodies:
+            return []
+        pos = np.asarray(pos, dtype=np.float64).reshape(len(bodies), 3)
+        vel = np.asarray(vel, dtype=np.float64).reshape(len(bodies), 3)
+        ids = []
+        for body in bodies:
+            body.id = self._next_id
+            self._next_id += 1
+            self._index[body.id] = len(self.bodies)
+            self.bodies.append(body)
+            ids.append(body.id)
+        self.pos = np.vstack([self.pos, pos])
+        self.vel = np.vstack([self.vel, vel])
+        self.invalidate()
+        return ids
+
     def remove(self, body_id: int) -> Body:
         row = self.index_of(body_id)
         body = self.bodies.pop(row)

@@ -9,7 +9,7 @@ from pathlib import Path
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import add_body_dialog, commands, dialogs, new_sim_dialog, panels
+from spacesim.app import add_body_dialog, commands, dialogs, new_sim_dialog, panels, tle_dialog
 from spacesim.app.prediction_view import update_prediction
 from spacesim.app.settings import SETTINGS_FILE, load_options, save_options
 from spacesim.app.state import AppState, Pending
@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
         new_sim_dialog.draw_unsaved(state)
         new_sim_dialog.draw_new(state)
         add_body_dialog.draw(state)
+        tle_dialog.draw(state)
         panels.draw_remove_dialog(state)
         panels.draw_settings_dialog(state)
         sim = state.scenario.simulation

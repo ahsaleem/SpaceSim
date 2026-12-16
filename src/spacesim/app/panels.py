@@ -7,7 +7,7 @@ import math
 import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import add_body_dialog, commands, dialogs, session
+from spacesim.app import add_body_dialog, commands, dialogs, session, tle_dialog
 from spacesim.app.add_body import parse_day_length
 from spacesim.app.engine_panel import engine_section
 from spacesim.app.format import (
@@ -461,6 +461,9 @@ def menu_bar(state: AppState) -> None:
             dialogs.save(state)
         if imgui.menu_item("Save As...", "", False)[0]:
             dialogs.save_as_dialog(state)
+        imgui.separator()
+        if imgui.menu_item("Import satellites (TLE)...", "", False)[0]:
+            tle_dialog.request_open()
         imgui.separator()
         if imgui.menu_item("Quit", "", False)[0]:
             dialogs.act(state, Pending.QUIT)
