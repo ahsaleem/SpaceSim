@@ -32,4 +32,3 @@ markers = ["gl: needs an OpenGL context"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-extend-exclude = ["legacy"]
