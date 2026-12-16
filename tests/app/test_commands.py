@@ -1,9 +1,12 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from spacesim.app import commands
 from spacesim.app.state import AppState
+from spacesim.core.bodies import Body
+from spacesim.core.kepler import OrbitalElements
 from spacesim.core.scenario import load_scenario
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import RenderOptions
@@ -159,3 +162,87 @@ def test_labels_hide_tiny_bodies_in_a_crowd(state):
     assert "Earth" in names and not any(n.startswith("debris") for n in names)
     few = {i: drawn[i] for i in list(drawn)[-10:]}
     assert len(commands.label_positions(state, few, 800, 600)) == 10
+
+
+def test_add_body_around_moon(state):
+    moon = w(state).find("Moon").id
+    bid = commands.add_body(
+        state,
+        Body("Probe", "satellite", 10.0, 1.0, parent_id=moon),
+        moon,
+        OrbitalElements.from_a(2.5e6, 0.0),
+    )
+    d = w(state).pos[w(state).index_of(bid)] - w(state).pos[w(state).index_of(moon)]
+    assert np.linalg.norm(d) == pytest.approx(2.5e6) and state.selected_id == bid
+    assert w(state).get(bid).parent_id == moon
+
+
+def test_apply_elements_replaces_orbit(state):
+    iss = w(state).find("ISS").id
+    earth = w(state).find("Earth").id
+    commands.apply_elements(state, iss, OrbitalElements.from_a(1.0e7, 0.0))
+    d = w(state).pos[w(state).index_of(iss)] - w(state).pos[w(state).index_of(earth)]
+    assert np.linalg.norm(d) == pytest.approx(1.0e7)
+
+
+def test_apply_elements_without_parent_raises(state):
+    earth = w(state).find("Earth").id
+    with pytest.raises(ValueError):
+        commands.apply_elements(state, earth, OrbitalElements.from_a(1.0e7, 0.0))
+
+
+def test_open_broken_scenario_keeps_current(state, tmp_path):
+    bad = tmp_path / "bad.toml"
+    bad.write_text('name = "x"\n[[body]]\nname = "A"\n')
+    before = state.scenario
+    assert commands.open_scenario(state, bad) is False
+    assert state.scenario is before and "bad.toml" in state.status
+
+
+def test_open_missing_file_keeps_current(state, tmp_path):
+    before = state.scenario
+    assert commands.open_scenario(state, tmp_path / "nope.toml") is False
+    assert state.scenario is before and "nope.toml" in state.status
+
+
+def test_save_then_open_round_trip(state, tmp_path):
+    p = tmp_path / "s.toml"
+    commands.save_scenario_as(state, p)
+    assert state.scenario_path == p and "s.toml" in state.status
+    assert commands.open_scenario(state, p) is True and w(state).find("Lunar Orbiter") is not None
+
+
+def test_open_resets_session_state_and_keeps_warp(state, tmp_path):
+    p = tmp_path / "s.toml"
+    commands.save_scenario_as(state, p)
+    old_trails = state.trails
+    state.scenario.simulation.time_warp = 1e5
+    state.selected_id = w(state).find("Moon").id
+    state.seen_events = 3
+    assert commands.open_scenario(state, p) is True
+    assert state.trails is not old_trails
+    assert state.selected_id is None and state.seen_events == 0
+    assert state.scenario.simulation.time_warp == 1e5
+    assert state.camera.target_id == w(state).find("Earth").id
+
+
+def test_add_then_save_then_open_keeps_new_satellite(state, tmp_path):
+    moon = w(state).find("Moon").id
+    commands.add_body(
+        state,
+        Body("Probe", "satellite", 10.0, 1.0),
+        moon,
+        OrbitalElements.from_a(2.5e6, 0.1, 0.3),
+    )
+    p = tmp_path / "s.toml"
+    commands.save_scenario_as(state, p)
+    assert commands.open_scenario(state, p) is True
+    probe = w(state).find("Probe")
+    assert probe is not None and w(state).get(probe.parent_id).name == "Moon"
+
+
+def test_toggle_pause(state):
+    commands.toggle_pause(state)
+    assert state.scenario.simulation.paused is True
+    commands.toggle_pause(state)
+    assert state.scenario.simulation.paused is False

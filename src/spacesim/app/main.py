@@ -65,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         gl["viewport"] = Viewport(Renderer(moderngl.create_context()))
 
     def per_frame() -> None:
+        panels.add_body_modal(state)
         sim = state.scenario.simulation
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         state.trails.record(sim.world)
@@ -80,12 +81,16 @@ def main(argv: list[str] | None = None) -> int:
         hello_imgui.DefaultImGuiWindowType.provide_full_screen_dock_space
     )
     params.imgui_window_params.enable_viewports = False
+    params.imgui_window_params.show_menu_bar = True
     params.imgui_window_params.show_status_bar = True
     params.imgui_window_params.remember_status_bar_settings = False
     params.docking_params = _docking_params(state, lambda: gl["viewport"].show(state))
     params.callbacks.post_init = post_init
     params.callbacks.show_gui = per_frame
+    params.callbacks.show_menus = lambda: panels.menu_bar(state)
     params.callbacks.show_status = lambda: panels.status_bar(state)
+
+    params.fps_idling.enable_idling = False  # idling starves the fixed per-frame sim budget
 
     gl_opts = params.renderer_backend_options.open_gl_options
     gl_opts.major_version = 3

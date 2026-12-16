@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from imgui_bundle import imgui
 
-from spacesim.app import commands
+from spacesim.app import commands, dialogs
 from spacesim.app.state import AppState
 from spacesim.render.renderer import Renderer
 
@@ -26,19 +26,54 @@ class Viewport:
         w, h = int(avail.x), int(avail.y)
         if w < 1 or h < 1:
             return
+        top_left = imgui.get_cursor_screen_pos()
+        # The invisible button reserves the image area, so input can be handled (and the camera
+        # updated) before render(): the image and the labels then use the same camera.
+        imgui.invisible_button("##viewport_image", (w, h))
+        if imgui.is_item_hovered():
+            self._mouse(state, top_left.x, top_left.y, w, h)
+        else:
+            self._press = None
+        if imgui.is_window_focused() or imgui.is_window_hovered():
+            self._shortcuts(state)
+
         world = state.scenario.simulation.world
         tex = self.renderer.render(
             world, state.camera, w, h, state.options, state.selected_id, state.trails
         )
         if tex is None:
             return
-        top_left = imgui.get_cursor_screen_pos()
-        imgui.image(imgui.ImTextureRef(tex.glo), (w, h), uv0=(0, 1), uv1=(1, 0))
-        if imgui.is_item_hovered():
-            self._mouse(state, top_left.x, top_left.y, w, h)
-        else:
-            self._press = None
+        draw = imgui.get_window_draw_list()
+        bottom_right = imgui.ImVec2(top_left.x + w, top_left.y + h)
+        draw.add_image(
+            imgui.ImTextureRef(tex.glo), top_left, bottom_right, imgui.ImVec2(0, 1), imgui.ImVec2(1, 0)
+        )
         self._labels(state, top_left.x, top_left.y, w, h)
+
+    def _shortcuts(self, state: AppState) -> None:
+        io = imgui.get_io()
+        if io.want_text_input:
+            return
+        pressed = imgui.is_key_pressed
+        Key = imgui.Key
+        if io.key_ctrl:
+            if pressed(Key.s, False):
+                dialogs.save(state)
+            elif pressed(Key.o, False):
+                dialogs.open_dialog(state)
+            return
+        if pressed(Key.space, False):
+            commands.toggle_pause(state)
+        if pressed(Key.period, False):
+            commands.warp_up(state)
+        if pressed(Key.comma, False):
+            commands.warp_down(state)
+        if state.selected_id is None:
+            return
+        if pressed(Key.f, False):
+            commands.focus(state, state.selected_id)
+        if pressed(Key.delete, False):
+            commands.remove_body(state, state.selected_id)
 
     def _mouse(self, state: AppState, left: float, top: float, w: int, h: int) -> None:
         io = imgui.get_io()

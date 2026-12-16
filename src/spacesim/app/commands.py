@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 
 from spacesim.app.state import AppState
-from spacesim.core.bodies import BodyKind
+from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.collisions import CollisionEvent
+from spacesim.core.kepler import OrbitalElements, elements_to_state
+from spacesim.core.scenario import ScenarioError, load_scenario, save_scenario
+from spacesim.core.units import G
 from spacesim.core.world import World
 from spacesim.render.camera import project_to_screen
 from spacesim.render.geometry import ray_sphere_pick
+from spacesim.render.trails import Trails
 
 WARP_STEPS = (0.1, 1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7)
 
@@ -44,6 +49,11 @@ def warp_down(state: AppState) -> None:
     sim.time_warp = next((s for s in reversed(WARP_STEPS) if s < sim.time_warp), WARP_STEPS[0])
 
 
+def toggle_pause(state: AppState) -> None:
+    sim = state.scenario.simulation
+    sim.paused = not sim.paused
+
+
 def select(state: AppState, body_id: int | None) -> None:
     state.selected_id = body_id
 
@@ -67,6 +77,64 @@ def focus_default(state: AppState) -> None:
     if body is None:
         body = max(bodies, key=lambda b: b.mass)
     focus(state, body.id)
+
+
+def _place_relative(state: AppState, body_id: int, parent_id: int, el: OrbitalElements) -> None:
+    world = _world(state)
+    mu = G * (world.get(parent_id).mass + world.get(body_id).mass)
+    dr, dv = elements_to_state(mu, el)
+    pi, bi = world.index_of(parent_id), world.index_of(body_id)
+    world.pos[bi] = world.pos[pi] + dr
+    world.vel[bi] = world.vel[pi] + dv
+    world.invalidate()
+
+
+def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -> int:
+    """Add `body` on the orbit `el` around `parent_id` (relative to its current state); select it."""
+    world = _world(state)
+    parent = world.get(parent_id)
+    body.parent_id = parent_id
+    mu = G * (parent.mass + body.mass)
+    dr, dv = elements_to_state(mu, el)
+    pi = world.index_of(parent_id)
+    body_id = world.add(body, world.pos[pi] + dr, world.vel[pi] + dv)
+    world.invalidate()
+    state.selected_id = body_id
+    state.status = f"Added {body.name}"
+    return body_id
+
+
+def apply_elements(state: AppState, body_id: int, el: OrbitalElements) -> None:
+    """Re-place an existing body on `el` around its parent, using the parent's current state."""
+    body = _world(state).get(body_id)
+    if body.parent_id is None or body.parent_id not in _ids(_world(state)):
+        raise ValueError(f"{body.name} has no parent to orbit")
+    _place_relative(state, body_id, body.parent_id, el)
+    state.status = f"Updated orbit of {body.name}"
+
+
+def open_scenario(state: AppState, path: Path) -> bool:
+    """Replace the scenario with the file at `path`; on failure change nothing but the status."""
+    try:
+        scenario = load_scenario(path)
+    except (ScenarioError, OSError) as err:
+        state.status = f"Could not open {path.name}: {err}"
+        return False
+    scenario.simulation.time_warp = state.scenario.simulation.time_warp
+    state.scenario = scenario
+    state.trails = Trails()  # an old Trails would stop recording if world time went backwards
+    state.selected_id = None
+    state.seen_events = 0
+    state.scenario_path = path
+    focus_default(state)
+    state.status = f"Opened {path.name}"
+    return True
+
+
+def save_scenario_as(state: AppState, path: Path) -> None:
+    save_scenario(state.scenario, path)
+    state.scenario_path = path
+    state.status = f"Saved {path.name}"
 
 
 def event_text(event: CollisionEvent) -> str:

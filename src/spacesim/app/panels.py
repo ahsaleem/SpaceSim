@@ -4,16 +4,29 @@ from __future__ import annotations
 
 import math
 
-from imgui_bundle import imgui
+from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import commands
+from spacesim.app import commands, dialogs
 from spacesim.app.format import format_distance, format_duration
 from spacesim.app.state import AppState
+from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.units import G
+from spacesim.core.kepler import OrbitalElements
+from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
+ERROR_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
+
+# (label, default unit) of the orbital element fields, in OrbitalElements.from_a order
+ELEMENT_FIELDS = (
+    ("a", "m"),
+    ("e", None),
+    ("i", "deg"),
+    ("RAAN", "deg"),
+    ("argp", "deg"),
+    ("nu", "deg"),
+)
 
 
 def _tree_node(state: AppState, world: World, body_id: int, children: dict) -> None:
@@ -59,6 +72,60 @@ def _row(label: str, value: str) -> None:
     imgui.text(value)
 
 
+# Edit buffer of the Inspector's element fields; refilled when the selection changes.
+_edit: dict = {"body_id": None, "fields": [""] * 6, "error": ""}
+
+
+def _fill_buffer(body_id: int, el: OrbitalElements) -> None:
+    deg = math.degrees
+    _edit["body_id"] = body_id
+    _edit["fields"] = [
+        f"{el.a:.10g} m",
+        f"{el.e:.10g}",
+        f"{deg(el.i):.8g} deg",
+        f"{deg(el.raan):.8g} deg",
+        f"{deg(el.argp):.8g} deg",
+        f"{deg(el.nu):.8g} deg",
+    ]
+    _edit["error"] = ""
+
+
+def parse_elements(fields: list[str]) -> OrbitalElements:
+    """Parse element strings (unit strings accepted); raises ValueError with a readable message."""
+    values = []
+    for (label, unit), text in zip(ELEMENT_FIELDS, fields, strict=True):
+        try:
+            # parse_quantity returns SI: metres and radians
+            values.append(float(text) if unit is None else parse_quantity(text, unit))
+        except ValueError as err:
+            raise ValueError(f"{label}: {err}") from None
+    return OrbitalElements.from_a(*values)
+
+
+def _element_editor(state: AppState, body: Body, el: OrbitalElements) -> None:
+    if _edit["body_id"] != body.id:
+        _fill_buffer(body.id, el)
+    imgui.separator()
+    imgui.text_disabled("Orbital elements (edit, then Apply)")
+    imgui.push_item_width(-1)
+    for k, (label, _) in enumerate(ELEMENT_FIELDS):
+        _, _edit["fields"][k] = imgui.input_text(f"{label}##el", _edit["fields"][k])
+    imgui.pop_item_width()
+    if imgui.button("Apply"):
+        try:
+            commands.apply_elements(state, body.id, parse_elements(_edit["fields"]))
+            _edit["error"] = ""
+        except ValueError as err:
+            _edit["error"] = str(err)
+    imgui.same_line()
+    if imgui.button("Reset"):
+        _fill_buffer(body.id, el)
+    if _edit["error"]:
+        imgui.push_style_color(imgui.Col_.text, ERROR_COLOR)
+        imgui.text_wrapped(_edit["error"])
+        imgui.pop_style_color()
+
+
 def inspector_panel(state: AppState) -> None:
     world = state.scenario.simulation.world
     if state.selected_id is None:
@@ -78,12 +145,10 @@ def inspector_panel(state: AppState) -> None:
         primary_id, el = osc
         mu = G * (body.mass + world.get(primary_id).mass)
         _row("Primary", world.get(primary_id).name)
-        _row("a", "inf" if el.is_open else format_distance(el.a))
-        _row("e", f"{el.e:.5f}")
-        _row("i", f"{math.degrees(el.i):.3f} deg")
         _row("Period", "escape" if el.is_open else format_duration(el.period(mu)))
         _row("Periapsis", format_distance(el.periapsis))
         _row("Apoapsis", "inf" if el.is_open else format_distance(el.apoapsis))
+        _element_editor(state, body, el)
 
     imgui.separator()
     if imgui.button("Focus"):
@@ -128,3 +193,107 @@ def events_panel(state: AppState) -> None:
 
 def status_bar(state: AppState) -> None:
     imgui.text(state.status)
+
+
+ADD_POPUP = "Add body"
+DEFAULT_NEW_COLOR = (1.0, 1.0, 1.0)
+_KINDS = list(BodyKind)
+_add: dict = {"open": False}
+
+
+def request_add_body() -> None:
+    """Ask for the Add body modal to open (it opens from add_body_modal, in its own ID scope)."""
+    _add["open"] = True
+
+
+def _reset_add(state: AppState) -> None:
+    world = state.scenario.simulation.world
+    live = {b.id for b in world.bodies}
+    parent = state.selected_id if state.selected_id in live else state.camera.target_id
+    _add.update(
+        name="",
+        kind=_KINDS.index(BodyKind.SATELLITE) if BodyKind.SATELLITE in _KINDS else 0,
+        mass="1000 kg",
+        radius="1 m",
+        parent_row=next((r for r, b in enumerate(world.bodies) if b.id == parent), 0),
+        fields=["7000 km", "0", "0 deg", "0 deg", "0 deg", "0 deg"],
+        error="",
+    )
+
+
+def _build_body(state: AppState, parent_id: int) -> tuple[Body, OrbitalElements]:
+    """Parse the modal's fields; raises ValueError with a readable message."""
+    name = _add["name"].strip()
+    if not name:
+        raise ValueError("name: required")
+    if state.scenario.simulation.world.find(name) is not None:
+        raise ValueError(f"name: '{name}' is already used")
+    try:
+        mass = parse_quantity(_add["mass"], "kg")
+        radius = parse_quantity(_add["radius"], "m")
+    except ValueError as err:
+        raise ValueError(f"mass/radius: {err}") from None
+    body = Body(name, _KINDS[_add["kind"]], mass, radius, color=DEFAULT_NEW_COLOR)
+    return body, parse_elements(_add["fields"])
+
+
+def add_body_modal(state: AppState) -> None:
+    """Draw the Add body modal. Call once per frame from the top level of the GUI."""
+    if _add["open"]:
+        _add["open"] = False
+        _reset_add(state)
+        imgui.open_popup(ADD_POPUP)
+    opened, _ = imgui.begin_popup_modal(ADD_POPUP, None, imgui.WindowFlags_.always_auto_resize)
+    if not opened:
+        return
+    world = state.scenario.simulation.world
+    if not world.bodies:
+        imgui.text("There is no body to orbit.")
+    else:
+        _, _add["name"] = imgui.input_text("Name", _add["name"])
+        _, _add["kind"] = imgui.combo("Kind", _add["kind"], [str(k) for k in _KINDS])
+        _, _add["mass"] = imgui.input_text("Mass", _add["mass"])
+        _, _add["radius"] = imgui.input_text("Radius", _add["radius"])
+        names = [b.name for b in world.bodies]
+        _add["parent_row"] = min(_add["parent_row"], len(names) - 1)
+        _, _add["parent_row"] = imgui.combo("Parent", _add["parent_row"], names)
+        for k, (label, _) in enumerate(ELEMENT_FIELDS):
+            _, _add["fields"][k] = imgui.input_text(f"{label}##add", _add["fields"][k])
+        if _add["error"]:
+            imgui.text_colored(ERROR_COLOR, _add["error"])
+        if imgui.button("Add"):
+            try:
+                parent = world.bodies[_add["parent_row"]]
+                body, el = _build_body(state, parent.id)
+                commands.add_body(state, body, parent.id, el)
+                imgui.close_current_popup()
+            except ValueError as err:
+                _add["error"] = str(err)
+        imgui.same_line()
+    if imgui.button("Cancel"):
+        imgui.close_current_popup()
+    imgui.end_popup()
+
+
+def menu_bar(state: AppState) -> None:
+    if imgui.begin_menu("File"):
+        if imgui.menu_item("Open...", "Ctrl+O", False)[0]:
+            dialogs.open_dialog(state)
+        if imgui.menu_item("Save", "Ctrl+S", False)[0]:
+            dialogs.save(state)
+        if imgui.menu_item("Save As...", "", False)[0]:
+            dialogs.save_as_dialog(state)
+        imgui.separator()
+        if imgui.menu_item("Quit", "", False)[0]:
+            hello_imgui.get_runner_params().app_shall_exit = True
+        imgui.end_menu()
+    if imgui.begin_menu("Edit"):
+        if imgui.menu_item("Add body...", "", False)[0]:
+            request_add_body()
+        imgui.end_menu()
+    if imgui.begin_menu("View"):
+        opts = state.options
+        _, opts.show_orbits = imgui.menu_item("Orbits", "", opts.show_orbits)
+        _, opts.show_trails = imgui.menu_item("Trails", "", opts.show_trails)
+        _, opts.exaggerate = imgui.menu_item("Exaggerate sizes", "", opts.exaggerate)
+        imgui.end_menu()
