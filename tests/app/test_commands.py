@@ -6,6 +6,7 @@ import pytest
 from spacesim.app import commands
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body
+from spacesim.core.hierarchy import find_primary
 from spacesim.core.kepler import OrbitalElements
 from spacesim.core.scenario import load_scenario
 from spacesim.render.camera import OrbitCamera
@@ -246,3 +247,30 @@ def test_toggle_pause(state):
     assert state.scenario.simulation.paused is True
     commands.toggle_pause(state)
     assert state.scenario.simulation.paused is False
+
+
+def test_parent_elements_use_parent_frame_not_primary(state):
+    # parent_id (Moon) differs from the SOI primary (Earth); Apply must keep the position
+    # relative to parent_id when the elements come from parent_elements.
+    wd = w(state)
+    sat = wd.find("ISS")
+    moon = wd.find("Moon").id
+    assert find_primary(wd, sat.id) != moon
+    sat.parent_id = moon
+    i, j = wd.index_of(sat.id), wd.index_of(moon)
+    before = wd.pos[i] - wd.pos[j]
+    el = commands.parent_elements(state, sat.id)
+    commands.apply_elements(state, sat.id, el)
+    after = wd.pos[wd.index_of(sat.id)] - wd.pos[wd.index_of(moon)]
+    assert after == pytest.approx(before, rel=1e-6, abs=1e-3)
+
+
+def test_light_parent_is_rejected(state):
+    iss = w(state).find("ISS").id
+    probe = Body("Probe", "satellite", 10.0, 1.0)
+    with pytest.raises(ValueError, match="too light to orbit"):
+        commands.add_body(state, probe, iss, OrbitalElements.from_a(1e5, 0.0))
+    other = w(state).find("GPS-1").id
+    w(state).get(other).parent_id = iss
+    with pytest.raises(ValueError, match="too light to orbit"):
+        commands.apply_elements(state, other, OrbitalElements.from_a(1e5, 0.0))

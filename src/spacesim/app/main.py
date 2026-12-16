@@ -82,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     params.imgui_window_params.enable_viewports = False
     params.imgui_window_params.show_menu_bar = True
+    # our own File (with Quit) and View menus replace hello_imgui's App and View menus
+    params.imgui_window_params.show_menu_app = False
+    params.imgui_window_params.show_menu_view = False
     params.imgui_window_params.show_status_bar = True
     params.imgui_window_params.remember_status_bar_settings = False
     params.docking_params = _docking_params(state, lambda: gl["viewport"].show(state))

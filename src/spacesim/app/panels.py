@@ -10,7 +10,7 @@ from spacesim.app import commands, dialogs
 from spacesim.app.format import format_distance, format_duration
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
-from spacesim.core.hierarchy import osculating_elements
+from spacesim.core.hierarchy import find_primary, osculating_elements
 from spacesim.core.kepler import OrbitalElements
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
@@ -72,12 +72,14 @@ def _row(label: str, value: str) -> None:
     imgui.text(value)
 
 
-# Edit buffer of the Inspector's element fields; refilled when the selection changes.
-_edit: dict = {"body_id": None, "fields": [""] * 6, "error": ""}
+# Edit buffer of the Inspector's element fields, relative to the body's parent (the frame
+# apply_elements uses). Refilled when the selection or the scenario changes.
+_edit: dict = {"scenario": None, "body_id": None, "fields": [""] * 6, "error": ""}
 
 
-def _fill_buffer(body_id: int, el: OrbitalElements) -> None:
+def _fill_buffer(state: AppState, body_id: int, el: OrbitalElements) -> None:
     deg = math.degrees
+    _edit["scenario"] = state.scenario
     _edit["body_id"] = body_id
     _edit["fields"] = [
         f"{el.a:.10g} m",
@@ -88,6 +90,11 @@ def _fill_buffer(body_id: int, el: OrbitalElements) -> None:
         f"{deg(el.nu):.8g} deg",
     ]
     _edit["error"] = ""
+
+
+def buffer_is_stale(state: AppState, body_id: int) -> bool:
+    """True when the edit buffer belongs to another body or scenario (ids restart per World)."""
+    return _edit["scenario"] is not state.scenario or _edit["body_id"] != body_id
 
 
 def parse_elements(fields: list[str]) -> OrbitalElements:
@@ -102,15 +109,20 @@ def parse_elements(fields: list[str]) -> OrbitalElements:
     return OrbitalElements.from_a(*values)
 
 
-def _element_editor(state: AppState, body: Body, el: OrbitalElements) -> None:
-    if _edit["body_id"] != body.id:
-        _fill_buffer(body.id, el)
+def _element_editor(state: AppState, body: Body) -> None:
+    el = commands.parent_elements(state, body.id)
+    if el is None:
+        return
+    if buffer_is_stale(state, body.id):
+        _fill_buffer(state, body.id, el)
+    parent_name = state.scenario.simulation.world.get(body.parent_id).name
     imgui.separator()
-    imgui.text_disabled("Orbital elements (edit, then Apply)")
-    imgui.push_item_width(-1)
+    imgui.text_disabled(f"Edit orbit relative to {parent_name}")
     for k, (label, _) in enumerate(ELEMENT_FIELDS):
-        _, _edit["fields"][k] = imgui.input_text(f"{label}##el", _edit["fields"][k])
-    imgui.pop_item_width()
+        imgui.text(label)
+        imgui.same_line(60)
+        imgui.set_next_item_width(-1)
+        _, _edit["fields"][k] = imgui.input_text(f"##el{k}", _edit["fields"][k])
     if imgui.button("Apply"):
         try:
             commands.apply_elements(state, body.id, parse_elements(_edit["fields"]))
@@ -119,7 +131,7 @@ def _element_editor(state: AppState, body: Body, el: OrbitalElements) -> None:
             _edit["error"] = str(err)
     imgui.same_line()
     if imgui.button("Reset"):
-        _fill_buffer(body.id, el)
+        _fill_buffer(state, body.id, el)
     if _edit["error"]:
         imgui.push_style_color(imgui.Col_.text, ERROR_COLOR)
         imgui.text_wrapped(_edit["error"])
@@ -148,7 +160,8 @@ def inspector_panel(state: AppState) -> None:
         _row("Period", "escape" if el.is_open else format_duration(el.period(mu)))
         _row("Periapsis", format_distance(el.periapsis))
         _row("Apoapsis", "inf" if el.is_open else format_distance(el.apoapsis))
-        _element_editor(state, body, el)
+
+    _element_editor(state, body)
 
     imgui.separator()
     if imgui.button("Focus"):
@@ -206,16 +219,29 @@ def request_add_body() -> None:
     _add["open"] = True
 
 
+def default_parent(state: AppState, massive_ids: list[int]) -> int:
+    """Index into `massive_ids`: the selection if massive, else its primary, else the focus."""
+    world = state.scenario.simulation.world
+    sel = state.selected_id
+    candidates = []
+    if sel is not None and sel in {b.id for b in world.bodies}:
+        candidates += [sel, find_primary(world, sel)]
+    candidates.append(state.camera.target_id)
+    for cand in candidates:
+        if cand in massive_ids:
+            return massive_ids.index(cand)
+    return 0
+
+
 def _reset_add(state: AppState) -> None:
     world = state.scenario.simulation.world
-    live = {b.id for b in world.bodies}
-    parent = state.selected_id if state.selected_id in live else state.camera.target_id
+    massive = [b.id for b in world.bodies if b.is_massive]
     _add.update(
         name="",
-        kind=_KINDS.index(BodyKind.SATELLITE) if BodyKind.SATELLITE in _KINDS else 0,
+        kind=_KINDS.index(BodyKind.SATELLITE),
         mass="1000 kg",
         radius="1 m",
-        parent_row=next((r for r, b in enumerate(world.bodies) if b.id == parent), 0),
+        parent_row=default_parent(state, massive),
         fields=["7000 km", "0", "0 deg", "0 deg", "0 deg", "0 deg"],
         error="",
     )
@@ -247,14 +273,15 @@ def add_body_modal(state: AppState) -> None:
     if not opened:
         return
     world = state.scenario.simulation.world
-    if not world.bodies:
-        imgui.text("There is no body to orbit.")
+    massive = [b for b in world.bodies if b.is_massive]
+    if not massive:
+        imgui.text("There is no star, planet, moon or black hole to orbit.")
     else:
         _, _add["name"] = imgui.input_text("Name", _add["name"])
         _, _add["kind"] = imgui.combo("Kind", _add["kind"], [str(k) for k in _KINDS])
         _, _add["mass"] = imgui.input_text("Mass", _add["mass"])
         _, _add["radius"] = imgui.input_text("Radius", _add["radius"])
-        names = [b.name for b in world.bodies]
+        names = [b.name for b in massive]
         _add["parent_row"] = min(_add["parent_row"], len(names) - 1)
         _, _add["parent_row"] = imgui.combo("Parent", _add["parent_row"], names)
         for k, (label, _) in enumerate(ELEMENT_FIELDS):
@@ -263,7 +290,7 @@ def add_body_modal(state: AppState) -> None:
             imgui.text_colored(ERROR_COLOR, _add["error"])
         if imgui.button("Add"):
             try:
-                parent = world.bodies[_add["parent_row"]]
+                parent = massive[_add["parent_row"]]
                 body, el = _build_body(state, parent.id)
                 commands.add_body(state, body, parent.id, el)
                 imgui.close_current_popup()

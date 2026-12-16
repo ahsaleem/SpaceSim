@@ -10,7 +10,7 @@ import numpy as np
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.collisions import CollisionEvent
-from spacesim.core.kepler import OrbitalElements, elements_to_state
+from spacesim.core.kepler import OrbitalElements, elements_to_state, state_to_elements
 from spacesim.core.scenario import ScenarioError, load_scenario, save_scenario
 from spacesim.core.units import G
 from spacesim.core.world import World
@@ -89,9 +89,31 @@ def _place_relative(state: AppState, body_id: int, parent_id: int, el: OrbitalEl
     world.invalidate()
 
 
+def _require_massive(world: World, parent_id: int) -> None:
+    parent = world.get(parent_id)
+    if not parent.is_massive:
+        raise ValueError(
+            f"parent '{parent.name}' is too light to orbit; "
+            "pick a star, planet, moon or black hole"
+        )
+
+
+def parent_elements(state: AppState, body_id: int) -> OrbitalElements | None:
+    """Elements of a body relative to its parent (the frame apply_elements uses), or None."""
+    world = _world(state)
+    body = world.get(body_id)
+    if body.parent_id is None or body.parent_id not in _ids(world):
+        return None
+    parent = world.get(body.parent_id)
+    i, j = world.index_of(body_id), world.index_of(parent.id)
+    mu = G * (parent.mass + body.mass)
+    return state_to_elements(mu, world.pos[i] - world.pos[j], world.vel[i] - world.vel[j])
+
+
 def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -> int:
     """Add `body` on the orbit `el` around `parent_id` (relative to its current state); select it."""
     world = _world(state)
+    _require_massive(world, parent_id)
     parent = world.get(parent_id)
     body.parent_id = parent_id
     mu = G * (parent.mass + body.mass)
@@ -109,6 +131,7 @@ def apply_elements(state: AppState, body_id: int, el: OrbitalElements) -> None:
     body = _world(state).get(body_id)
     if body.parent_id is None or body.parent_id not in _ids(_world(state)):
         raise ValueError(f"{body.name} has no parent to orbit")
+    _require_massive(_world(state), body.parent_id)
     _place_relative(state, body_id, body.parent_id, el)
     state.status = f"Updated orbit of {body.name}"
 
