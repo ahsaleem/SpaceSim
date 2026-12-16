@@ -36,10 +36,11 @@ class PreviewView:
         self._frozen = None
 
     def scale(self, draft: OrbitDraft) -> float:
-        """Pixels per metre: the apoapsis-to-periapsis span fills 90 % of the width at zoom 1."""
+        """Pixels per metre: the whole ellipse (2a by 2b) fills 90 % of the tighter axis at zoom 1."""
         if self._frozen is not None:
             return self._frozen[0]
-        return FIT_FRACTION * self.width / (2 * draft.a) * self.zoom
+        b = draft.a * math.sqrt(max(1.0 - draft.e**2, 1e-12))
+        return FIT_FRACTION * min(self.width / (2 * draft.a), self.height / (2 * b)) * self.zoom
 
     def focus_px(self, draft: OrbitDraft) -> tuple[float, float]:
         """The ellipse is centred on the canvas, so the focus sits left of centre by a*e."""
@@ -123,4 +124,4 @@ def drag(draft: OrbitDraft, view: PreviewView, handle: Handle, x: float, y: floa
     elif handle is Handle.BODY:
         draft.set_angle("nu", math.atan2(y - fy, fx - x))
     else:
-        draft.set_e(math.hypot(x - fx, y - fy) / (view.width / 2))
+        draft.set_e(math.hypot(x - fx, y - fy) / (draft.a * s))

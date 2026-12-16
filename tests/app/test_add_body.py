@@ -200,7 +200,7 @@ def test_central_from_text_reads_units_and_validates():
 
     from spacesim.app.add_body import central_from_text
 
-    c = central_from_text("Mars", "0.107", "Earth masses", "3389.5 km", "km", "24.6", "mars.jpg")
+    c = central_from_text("Mars", "0.107", "Earth masses", "3389.5 km", "km", "24.6 h", "mars.jpg")
     assert c.name == "Mars" and c.texture == "mars.jpg"
     assert c.mass == pytest.approx(0.107 * 5.972e24, rel=1e-3)
     assert c.radius == pytest.approx(3.3895e6) and c.rotation_period == pytest.approx(24.6 * 3600)
@@ -220,3 +220,74 @@ def test_non_finite_amounts_give_readable_errors():
         central_from_text("X", "inf", "kg", "1", "m", "0", None)
     with pytest.raises(ValueError, match="finite"):
         parse_amount("nan", MASS_UNITS, "kg", "kg")
+
+
+def _hole_world(radius: float = 0.0) -> World:
+    w = World()
+    w.add(Body("Hole", BodyKind.BLACK_HOLE, 10 * M_SUN, radius), np.zeros(3), np.zeros(3))
+    return w
+
+
+@pytest.mark.parametrize("kind", [BodyKind.MOON, BodyKind.SATELLITE, BodyKind.PLANET])
+def test_default_orbit_around_zero_radius_black_hole_is_valid(kind):
+    state = _state_for(_hole_world())
+    draft = AddBodyDraft.new(state, BodyKind.PLANET)
+    draft.set_kind(state, kind)
+    draft.set_parent(state, state.scenario.simulation.world.bodies[0].id)
+    assert draft.orbit is not None and draft.orbit.a > 0
+    assert draft.validate(state) == ""
+
+
+def test_moon_around_zero_radius_planet_is_valid():
+    w = World()
+    w.add(Body("Ghost", BodyKind.PLANET, M_EARTH, 0.0), np.zeros(3), np.zeros(3))
+    state = _state_for(w)
+    draft = AddBodyDraft.new(state, BodyKind.MOON)
+    assert draft.orbit is not None and draft.orbit.a > 0
+
+
+def test_stale_parent_is_replaced_and_refresh_does_not_raise(s):
+    world = s.scenario.simulation.world
+    draft = AddBodyDraft.new(s, BodyKind.SATELLITE)
+    draft.set_parent(s, world.find("Moon").id)
+    commands.remove_body(s, world.find("Moon").id)
+    draft.refresh_orbit(s)  # must not raise
+    draft.ensure_parent(s)
+    assert draft.parent_id is None or world.get(draft.parent_id) is not None
+    assert draft.validate(s) == ""
+
+
+def test_parse_day_length_defaults_to_days_and_accepts_units():
+    from spacesim.app.add_body import parse_day_length
+
+    assert parse_day_length("1") == 86400.0
+    assert parse_day_length("0") == 0.0
+    assert parse_day_length("24 h") == 86400.0
+    assert parse_day_length("3600 s") == 3600.0
+    assert parse_day_length(" 0.5 d ") == 43200.0
+
+
+@pytest.mark.parametrize("bad", ["", "soon", "-1", "-2 h", "nan", "inf", "1 km", "1e400"])
+def test_parse_day_length_rejects_garbage_readably(bad):
+    from spacesim.app.add_body import parse_day_length
+
+    with pytest.raises(ValueError, match="[Dd]ay length"):
+        parse_day_length(bad)
+
+
+def test_central_from_text_day_defaults_to_days():
+    from spacesim.app.add_body import central_from_text
+
+    c = central_from_text("X", "1", "kg", "1", "m", "1.5", None)
+    assert c.rotation_period == 1.5 * 86400
+
+
+def test_field_errors_are_per_field_and_block_add():
+    from spacesim.app.add_body import FieldErrors
+
+    errs = FieldErrors()
+    errs.set("Mass", "bad mass")
+    errs.set("Radius", "")  # a good radius must not clear the mass error
+    assert errs.first() == "bad mass"
+    errs.set("Mass", "")
+    assert errs.first() == ""

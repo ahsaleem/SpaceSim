@@ -138,8 +138,18 @@ class OrbitDraft:
         self._set_apsides(rp, clamped)
         return clamped != r
 
-    def set_field_text(self, name: str, text: str) -> None:
-        """Parse a typed value (with units) into field ``name``; report problems in ``error``."""
+    def field_text(self, name: str) -> str:
+        """The editable text of field ``name``; always parses back through ``set_field_text``."""
+        if name == "a":
+            return format_distance(self.a).replace(",", "")  # no digit grouping in editable text
+        if name == "e":
+            return f"{self.e:.4g}"
+        return f"{math.degrees(getattr(self, name)):.4g}"
+
+    def set_field_text(self, name: str, text: str) -> bool:
+        """Parse a typed value (with units) into field ``name``; report problems in ``error``.
+
+        Returns False when the text could not be used at all (nothing changed)."""
         label = _LABELS[name]
         try:
             if name == "e":
@@ -148,13 +158,13 @@ class OrbitDraft:
                 value = parse_quantity(text, "km" if name == "a" else "deg")
         except ValueError as exc:
             self.error = f"{label}: {exc}"
-            return
+            return False
         if not math.isfinite(value):
             self.error = f"{label}: value must be finite"
-            return
+            return False
         if name == "a" and value <= 0:
             self.error = f"{label}: must be positive"
-            return
+            return False
         self.error = ""
         if name == "a":
             clamped = self.set_a(value)
@@ -167,6 +177,7 @@ class OrbitDraft:
             shown = f"{math.degrees(self.i):.4g} deg"
         if clamped:
             self.error = f"{label} limited to {shown}"
+        return True
 
     # --- readouts -----------------------------------------------------------------------------
 

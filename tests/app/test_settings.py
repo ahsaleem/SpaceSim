@@ -1,3 +1,5 @@
+import pytest
+
 from spacesim.app.settings import SETTINGS_FILE, load_options, save_options
 from spacesim.render.lighting import LightMode
 from spacesim.render.renderer import RenderOptions
@@ -78,7 +80,6 @@ def test_fixed_direction_angles_round_trip():
 
 
 def test_parse_intensity_percent_accepts_percent_sign_and_clamps():
-    import pytest
 
     from spacesim.app.settings import parse_intensity_percent as parse
 
@@ -89,7 +90,6 @@ def test_parse_intensity_percent_accepts_percent_sign_and_clamps():
 
 
 def test_parse_intensity_percent_rejects_garbage():
-    import pytest
 
     from spacesim.app.settings import parse_intensity_percent as parse
 
@@ -111,3 +111,30 @@ def test_set_trail_length_same_capacity_keeps_trails():
     old = state.trails
     panels.set_trail_length(state, 400)
     assert state.trails is old
+
+
+@pytest.mark.parametrize("bad, expected", [(0, 10), (-10, 10), (10**9, 5000)])
+def test_set_trail_length_clamps_to_range(bad, expected):
+    from spacesim.app import panels
+    from spacesim.app.state import AppState
+    from spacesim.core.scenario import load_scenario
+    from spacesim.paths import SCENARIO_DIR
+    from spacesim.render.camera import OrbitCamera
+    from spacesim.render.trails import Trails
+
+    path = SCENARIO_DIR / "earth_moon.toml"
+    state = AppState(load_scenario(path), path, OrbitCamera(), RenderOptions(), Trails())
+    panels.set_trail_length(state, bad)
+    assert state.options.trail_length == expected
+    assert state.trails.capacity == expected
+
+
+def test_texture_message_persists_until_next_pick_or_selection_change():
+    from spacesim.app.panels import remember_texture_message as remember
+
+    assert remember(1, False, "Copy x.png into textures") == "Copy x.png into textures"
+    assert remember(1, False, "") == "Copy x.png into textures"  # later frames
+    assert remember(1, False, "") == "Copy x.png into textures"
+    assert remember(1, True, "") == ""  # the next successful pick clears it
+    remember(1, False, "again")
+    assert remember(2, False, "") == ""  # selecting another body clears it

@@ -366,3 +366,13 @@ def test_new_scenario_ends_the_edit(state):
     commands.begin_edit(state, _id(state, "Moon"))
     assert commands.open_scenario(state, Path("scenarios/solar_system.toml"))
     assert state.edit is None and state.ghost is None
+
+
+def test_set_warp_index_clamps_out_of_range(state):
+    sim = state.scenario.simulation
+    commands.set_warp_index(state, 20)
+    assert sim.time_warp == commands.WARP_STEPS[-1]
+    commands.set_warp_index(state, -3)
+    assert sim.time_warp == commands.WARP_STEPS[0]
+    commands.set_warp_index(state, 3)
+    assert sim.time_warp == commands.WARP_STEPS[3]

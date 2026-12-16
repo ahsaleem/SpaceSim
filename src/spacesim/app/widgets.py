@@ -48,14 +48,6 @@ _COL_FRAME = _col(0.4, 0.4, 0.4, 1.0)
 _state: dict[str, dict] = {}
 
 
-def _field_text(draft: OrbitDraft, name: str) -> str:
-    if name == "a":
-        return format_distance(draft.a)
-    if name == "e":
-        return f"{draft.e:.4g}"
-    return f"{math.degrees(getattr(draft, name)):.4g}"
-
-
 def _step(draft: OrbitDraft, name: str, sign: int) -> None:
     if name == "a":
         draft.set_a(draft.a * (1.1 if sign > 0 else 0.9))
@@ -70,15 +62,20 @@ def _field(draft: OrbitDraft, st: dict, name: str, label: str, key: str) -> bool
     changed = False
     imgui.text(label)
     imgui.same_line(130)
-    if name not in st["editing"]:
-        st["text"][name] = _field_text(draft, name)
+    if name not in st["editing"] and name not in st["rejected"]:
+        st["text"][name] = draft.field_text(name)
+    elif name in st["rejected"] and not draft.error:
+        st["rejected"].discard(name)  # the draft was edited elsewhere: show its value again
     imgui.set_next_item_width(110)
     _, st["text"][name] = imgui.input_text(f"##{key}{name}", st["text"][name])
     if imgui.is_item_active():
         st["editing"].add(name)
     if imgui.is_item_deactivated_after_edit():
         st["editing"].discard(name)
-        draft.set_field_text(name, st["text"][name])
+        if draft.set_field_text(name, st["text"][name]):
+            st["rejected"].discard(name)
+        else:
+            st["rejected"].add(name)  # keep the typed text beside its error
         changed = True
     elif not imgui.is_item_active():
         st["editing"].discard(name)
@@ -87,6 +84,7 @@ def _field(draft: OrbitDraft, st: dict, name: str, label: str, key: str) -> bool
         if imgui.button(f"{glyph}##{key}{name}{glyph}"):
             _step(draft, name, sign)
             st["editing"].discard(name)
+            st["rejected"].discard(name)
             changed = True
     return changed
 
@@ -114,6 +112,8 @@ def _canvas(draft: OrbitDraft, view: PreviewView, st: dict) -> bool:
     origin = imgui.get_cursor_screen_pos()
     imgui.invisible_button("##orbit_canvas", (width, CANVAS_HEIGHT))
     hovered = imgui.is_item_hovered()
+    if hovered:
+        imgui.set_item_key_owner(imgui.Key.mouse_wheel_y)  # zoom the preview, not the panel
     mx, my = imgui.get_mouse_pos().x - origin.x, imgui.get_mouse_pos().y - origin.y
 
     changed = False
@@ -161,7 +161,7 @@ def _canvas(draft: OrbitDraft, view: PreviewView, st: dict) -> bool:
 
 def orbit_editor(draft: OrbitDraft, view: PreviewView, key: str) -> bool:
     """Six typed element fields, readouts and the draggable 2D preview. True if ``draft`` changed."""
-    st = _state.setdefault(key, {"text": {}, "editing": set(), "handle": None})
+    st = _state.setdefault(key, {"text": {}, "editing": set(), "rejected": set(), "handle": None})
     changed = False
     imgui.push_id(key)
     for name, label in _FIELDS:

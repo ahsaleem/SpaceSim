@@ -51,6 +51,11 @@ def warp_down(state: AppState) -> None:
     sim.time_warp = next((s for s in reversed(WARP_STEPS) if s < sim.time_warp), WARP_STEPS[0])
 
 
+def set_warp_index(state: AppState, index: int) -> None:
+    """Set the warp to WARP_STEPS[index], clamping an out-of-range index (typed slider entry)."""
+    state.scenario.simulation.time_warp = WARP_STEPS[min(max(index, 0), len(WARP_STEPS) - 1)]
+
+
 def toggle_pause(state: AppState) -> None:
     sim = state.scenario.simulation
     sim.paused = not sim.paused

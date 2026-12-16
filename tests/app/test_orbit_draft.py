@@ -197,3 +197,22 @@ def test_black_hole_parent_is_flagged_for_altitude_labels():
     assert OrbitDraft.for_parent(world, bh.id, 1.0).above_isco
     ember = world.find("Ember")
     assert not OrbitDraft.for_parent(world, ember.id, 1.0).above_isco
+
+
+@pytest.mark.parametrize("a", [7.0e6, 3.844e8, 1.5e11, 2.0e12])
+def test_field_text_round_trips_through_set_field_text(earth_draft, a):
+    d = earth_draft
+    d.set_a(a)
+    d.set_e(0.01)
+    for name in ("a", "e", "i", "raan", "argp", "nu"):
+        text = d.field_text(name)
+        assert "," not in text
+        before = getattr(d, name)
+        assert d.set_field_text(name, text) is True
+        assert d.error == ""
+        assert getattr(d, name) == pytest.approx(before, rel=1e-2, abs=1e-3)
+
+
+def test_failed_field_text_reports_false(earth_draft):
+    assert earth_draft.set_field_text("a", "banana") is False
+    assert earth_draft.error

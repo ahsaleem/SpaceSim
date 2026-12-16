@@ -35,7 +35,7 @@ def request_new() -> None:
         mass_unit="Earth masses",
         radius="1",
         radius_unit="Earth radii",
-        day="23.9345",
+        day="0.9973",
         texture=earth.texture,
         error="",
     )
@@ -88,9 +88,9 @@ def draw_new(state: AppState) -> None:
         _unit_row("Mass", "mass", "mass_unit", MASS_UNITS)
         _unit_row("Radius", "radius", "radius_unit", RADIUS_UNITS)
         imgui.set_next_item_width(140)
-        _, _dlg["day"] = imgui.input_text("Day length (h; 0 = no spin)", _dlg["day"])
+        _, _dlg["day"] = imgui.input_text("Day length (days; 0 = no spin)", _dlg["day"])
         if imgui.is_item_hovered():
-            imgui.set_tooltip("Hours, or with a unit such as 1 d or 3600 s")
+            imgui.set_tooltip("Days, or with a unit such as 24 h or 3600 s")
         texture, message = texture_picker(_dlg["texture"])
         if message or texture != _dlg["texture"]:
             _dlg["error"] = message  # a new pick clears the old texture error

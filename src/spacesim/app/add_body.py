@@ -10,7 +10,7 @@ import numpy as np
 from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.session import CentralBody, unique_name
 from spacesim.app.state import AppState
-from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
 from spacesim.core.kepler import OrbitalElements, state_to_elements
 from spacesim.core.units import AU, M_EARTH, M_MOON, M_SUN, G, parse_quantity
 from spacesim.core.world import World
@@ -22,6 +22,7 @@ SATELLITE_ALTITUDE = 400e3  # m
 OUTSIDE_CHILDREN_FACTOR = 1.5
 MOON_PARENT_RADII = 30.0
 ASTEROID_A = 2.7 * AU
+MIN_DEFAULT_A = 1.0  # m, floor for the default orbit of a massless-radius parent
 FREE_OFFSET_RADII = 4.0  # free placement starts this many target radii from the camera target
 FREE_OFFSET_DEFAULT = 1e7  # m, with no camera target
 
@@ -113,6 +114,8 @@ def default_orbit(world: World, parent_id: int, kind: BodyKind) -> OrbitalElemen
             a = MOON_PARENT_RADII * parent.radius
         else:
             a = AU
+    if not a > 0:  # a zero-radius parent has no size to scale from: start just outside 3 r_s
+        a = max(3 * schwarzschild_radius(parent.mass), MIN_DEFAULT_A)
     return OrbitalElements.from_a(a, 0.0)
 
 
@@ -194,10 +197,23 @@ class AddBodyDraft:
                 world, parent_id, self.mass, default_orbit(world, parent_id, self.kind)
             )
 
+    def _parent_valid(self, world: World) -> bool:
+        return any(b.id == self.parent_id and b.is_massive for b in world.bodies)
+
+    def ensure_parent(self, state: AppState) -> bool:
+        """Re-default the parent if it was removed meanwhile. True if the draft was changed."""
+        world = state.scenario.simulation.world
+        if self.parent_id is None or self._parent_valid(world):
+            return False
+        self.set_parent(state, default_parent(world, self.kind, state.selected_id))
+        return True
+
     def refresh_orbit(self, state: AppState) -> None:
         """Rebuild the orbit draft after the body mass changed, keeping its elements."""
         if self.orbit is not None and self.parent_id is not None:
             world = state.scenario.simulation.world
+            if not self._parent_valid(world):
+                return  # the parent is gone: validate() reports it and ensure_parent() replaces it
             self.orbit = OrbitDraft.for_parent(
                 world, self.parent_id, self.mass, self.orbit.elements()
             )
@@ -243,6 +259,35 @@ class AddBodyDraft:
         )
 
 
+def parse_day_length(text: str) -> float:
+    """Day length in seconds: a bare number is days, or give a unit ("24 h"). 0 = no spin.
+
+    Raises ValueError starting with "Day length"."""
+    try:
+        seconds = parse_quantity(text, "d")
+    except ValueError as err:
+        raise ValueError(f"Day length: {err}") from None
+    if seconds < 0:
+        raise ValueError("Day length cannot be negative")
+    return seconds
+
+
+@dataclass
+class FieldErrors:
+    """One error slot per typed field, so a good field never hides a bad one."""
+
+    errors: dict[str, str] = field(default_factory=dict)
+
+    def set(self, name: str, message: str) -> None:
+        if message:
+            self.errors[name] = message
+        else:
+            self.errors.pop(name, None)
+
+    def first(self) -> str:
+        return next(iter(self.errors.values()), "")
+
+
 def central_from_text(
     name: str,
     mass_text: str,
@@ -254,7 +299,7 @@ def central_from_text(
 ) -> CentralBody:
     """The New simulation dialog's Single planet fields as SI. Raises ValueError naming the field.
 
-    Day length is read in hours unless it carries a unit; 0 means no spin.
+    Day length is read in days unless it carries a unit; 0 means no spin.
     """
     name = name.strip()
     if not name:
@@ -262,7 +307,7 @@ def central_from_text(
     try:
         mass = parse_amount(mass_text, MASS_UNITS, mass_unit, "kg")
         radius = parse_amount(radius_text, RADIUS_UNITS, radius_unit, "m")
-        day = parse_quantity(day_text, "h")
+        day = parse_day_length(day_text)
     except ValueError as err:
         raise ValueError(f"planet: {err}") from None
     if not mass > 0:

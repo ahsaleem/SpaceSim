@@ -8,6 +8,7 @@ import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, session
+from spacesim.app.add_body import parse_day_length
 from spacesim.app.format import (
     format_distance,
     format_duration,
@@ -195,6 +196,45 @@ def _orbit_section(state: AppState, body: Body) -> None:
         commands.begin_edit(state, body.id)
 
 
+_texture_note: dict = {"body_id": None, "message": ""}
+
+
+def remember_texture_message(body_id: int, texture_changed: bool, message: str) -> str:
+    """Keep a texture-pick message across frames until the next pick or a selection change."""
+    if message:
+        _texture_note.update(body_id=body_id, message=message)
+    elif texture_changed or _texture_note["body_id"] != body_id:
+        _texture_note.update(body_id=body_id, message="")
+    return _texture_note["message"]
+
+
+_day_edit: dict = {"body_id": None, "text": None, "error": ""}
+
+
+def _day_length_field(state: AppState, body: Body) -> None:
+    """Day length as typed text (days, or with a unit), committed on Enter or focus loss."""
+    if _day_edit["body_id"] != body.id:
+        _day_edit.update(body_id=body.id, text=None, error="")
+    shown = _day_edit["text"] if _day_edit["text"] is not None else f"{body.rotation_period / 86400.0:.10g}"
+    imgui.set_next_item_width(100)
+    entered, text = imgui.input_text(
+        "Day length (days)", shown, imgui.InputTextFlags_.enter_returns_true
+    )
+    if imgui.is_item_active():
+        _day_edit["text"] = text
+    if entered or imgui.is_item_deactivated_after_edit():
+        try:
+            commands.set_appearance(state, body.id, rotation_period=parse_day_length(text))
+            _day_edit["error"] = ""
+        except ValueError as err:
+            _day_edit["error"] = str(err)
+        _day_edit["text"] = None
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("Days, or with a unit such as 24 h. 0 = does not spin")
+    if _day_edit["error"]:
+        imgui.text_colored(ERROR_COLOR, _day_edit["error"])
+
+
 def _appearance_section(state: AppState, body: Body) -> None:
     if not imgui.collapsing_header("Appearance", imgui.TreeNodeFlags_.default_open):
         return
@@ -204,15 +244,10 @@ def _appearance_section(state: AppState, body: Body) -> None:
     texture, message = texture_picker(body.texture)
     if texture != body.texture:
         commands.set_appearance(state, body.id, texture=texture or "")
-    if message:
-        imgui.text_colored(ERROR_COLOR, message)
-    days = body.rotation_period / 86400.0
-    imgui.set_next_item_width(100)
-    changed, days = imgui.input_double("Day length (days)", days, 0.0, 0.0, "%.6g")
-    if changed:
-        commands.set_appearance(state, body.id, rotation_period=max(0.0, days) * 86400.0)
-    if imgui.is_item_hovered():
-        imgui.set_tooltip("0 = does not spin")
+    texture_note = remember_texture_message(body.id, texture != body.texture, message)
+    if texture_note:
+        imgui.text_colored(ERROR_COLOR, texture_note)
+    _day_length_field(state, body)
     changed, emits = imgui.checkbox("Emits light", body.emits_light)
     if changed:
         commands.set_appearance(state, body.id, emits_light=emits)
@@ -270,10 +305,15 @@ def time_toolbar(state: AppState) -> None:
     idx = min(range(len(commands.WARP_STEPS)), key=lambda i: abs(commands.WARP_STEPS[i] - sim.time_warp))
     imgui.set_next_item_width(TOOLBAR_SLIDER_WIDTH)
     changed, idx = imgui.slider_int(
-        "##warp", idx, 0, len(commands.WARP_STEPS) - 1, warp_label(sim.time_warp)
+        "##warp",
+        idx,
+        0,
+        len(commands.WARP_STEPS) - 1,
+        warp_label(sim.time_warp),
+        imgui.SliderFlags_.always_clamp,
     )
     if changed:
-        sim.time_warp = commands.WARP_STEPS[idx]
+        commands.set_warp_index(state, idx)
     imgui.same_line()
     imgui.text(sim_clock(state.scenario.epoch, sim.world.time))
     if sim.warp_limited:
@@ -452,6 +492,7 @@ def angles_to_direction(azimuth_deg: float, elevation_deg: float) -> tuple[float
 
 def set_trail_length(state: AppState, length: int) -> None:
     """Change the trail capacity; the old trails are replaced by empty ones of the new size."""
+    length = min(max(length, TRAIL_LENGTH_RANGE[0]), TRAIL_LENGTH_RANGE[1])
     state.options.trail_length = length
     if state.trails.capacity != length:
         state.trails = Trails(length)
@@ -475,7 +516,9 @@ def lighting_panel(state: AppState) -> None:
     opts = state.options
     pct = opts.light_intensity * 100.0
     lo, hi = INTENSITY_RANGE[0] * 100.0, INTENSITY_RANGE[1] * 100.0
-    changed, pct = imgui.slider_float("Intensity (%)", pct, lo, hi, "%.0f")
+    changed, pct = imgui.slider_float(
+        "Intensity (%)", pct, lo, hi, "%.0f", imgui.SliderFlags_.always_clamp
+    )
     if changed:
         opts.light_intensity = pct / 100.0
         _intensity_edit["text"] = None
@@ -511,7 +554,12 @@ def lighting_panel(state: AppState) -> None:
 
     amb = opts.ambient * 100.0
     changed, amb = imgui.slider_float(
-        "Ambient (%)", amb, AMBIENT_RANGE[0] * 100.0, AMBIENT_RANGE[1] * 100.0, "%.1f"
+        "Ambient (%)",
+        amb,
+        AMBIENT_RANGE[0] * 100.0,
+        AMBIENT_RANGE[1] * 100.0,
+        "%.1f",
+        imgui.SliderFlags_.always_clamp,
     )
     if changed:
         opts.ambient = amb / 100.0
@@ -523,8 +571,12 @@ def lighting_panel(state: AppState) -> None:
         imgui.end_combo()
     if opts.light_mode == LightMode.FIXED:
         az, el = direction_to_angles(opts.fixed_direction)
-        a_changed, az = imgui.slider_float("Azimuth (deg)", az, -180.0, 180.0, "%.0f")
-        e_changed, el = imgui.slider_float("Elevation (deg)", el, -90.0, 90.0, "%.0f")
+        a_changed, az = imgui.slider_float(
+            "Azimuth (deg)", az, -180.0, 180.0, "%.0f", imgui.SliderFlags_.always_clamp
+        )
+        e_changed, el = imgui.slider_float(
+            "Elevation (deg)", el, -90.0, 90.0, "%.0f", imgui.SliderFlags_.always_clamp
+        )
         if a_changed or e_changed:
             opts.fixed_direction = angles_to_direction(az, el)
 
@@ -534,13 +586,24 @@ def lighting_panel(state: AppState) -> None:
     _, opts.show_labels = imgui.checkbox("Labels", opts.show_labels)
     _, opts.exaggerate = imgui.checkbox("Exaggerate sizes", opts.exaggerate)
     _, opts.min_px = imgui.slider_float(
-        "Minimum size (px)", opts.min_px, MIN_PX_RANGE[0], MIN_PX_RANGE[1], "%.1f"
+        "Minimum size (px)",
+        opts.min_px,
+        MIN_PX_RANGE[0],
+        MIN_PX_RANGE[1],
+        "%.1f",
+        imgui.SliderFlags_.always_clamp,
     )
     changed, length = imgui.slider_int(
-        "Trail length", opts.trail_length, TRAIL_LENGTH_RANGE[0], TRAIL_LENGTH_RANGE[1]
+        "Trail length",
+        opts.trail_length,
+        TRAIL_LENGTH_RANGE[0],
+        TRAIL_LENGTH_RANGE[1],
+        "%d",
+        imgui.SliderFlags_.always_clamp,
     )
     if changed:
-        opts.trail_length = length  # the Trails are rebuilt on release, not on every drag step
+        opts.trail_length = min(max(length, TRAIL_LENGTH_RANGE[0]), TRAIL_LENGTH_RANGE[1])
+        # the Trails are rebuilt on release, not on every drag step
     if imgui.is_item_deactivated_after_edit() or (
         changed and not imgui.is_item_active()  # typed (ctrl-click) or keyboard edit
     ):

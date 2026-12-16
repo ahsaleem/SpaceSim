@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 
 from spacesim.app.orbit_draft import OrbitDraft
@@ -9,6 +10,7 @@ from spacesim.app.orbit_preview import (
     apoapsis_px,
     body_px,
     drag,
+    ellipse_px,
     focus_px,
     hit_handle,
     parent_radius_px,
@@ -36,9 +38,17 @@ def test_periapsis_left_apoapsis_right_of_focus(ellipse_draft, view):
     assert periapsis_px(ellipse_draft, view)[0] < fx < apoapsis_px(ellipse_draft, view)[0]
 
 
-def test_span_fits_ninety_percent(ellipse_draft, view):
-    span = apoapsis_px(ellipse_draft, view)[0] - periapsis_px(ellipse_draft, view)[0]
-    assert span == pytest.approx(0.9 * 300)
+@pytest.mark.parametrize("e", [0.0, 0.9])
+@pytest.mark.parametrize("size", [(312.0, 218.0), (200.0, 400.0), (300.0, 220.0)])
+def test_whole_ellipse_stays_inside_the_box(ellipse_draft, e, size):
+    ellipse_draft.e = e
+    v = PreviewView(*size)
+    pts = ellipse_px(ellipse_draft, v, 720)
+    assert pts[:, 0].min() >= 0 and pts[:, 0].max() <= size[0]
+    assert pts[:, 1].min() >= 0 and pts[:, 1].max() <= size[1]
+    # and it fills 90 % of the limiting axis
+    fill = max(np.ptp(pts[:, 0]) / size[0], np.ptp(pts[:, 1]) / size[1])
+    assert fill == pytest.approx(0.9, rel=0.02)
 
 
 def test_hit_handles(ellipse_draft, view):
@@ -74,8 +84,9 @@ def test_drag_body_sets_true_anomaly(ellipse_draft, view):
 
 def test_click_empty_canvas_sets_eccentricity_within_limits(ellipse_draft, view):
     fx, fy = focus_px(ellipse_draft, view)
+    scale = view.scale(ellipse_draft)
     drag(ellipse_draft, view, Handle.NONE, fx + 30, fy)
-    assert ellipse_draft.e == pytest.approx(30 / 150)
+    assert ellipse_draft.e == pytest.approx(30 / (ellipse_draft.a * scale))
     drag(ellipse_draft, view, Handle.NONE, fx + 5000, fy)
     assert ellipse_draft.e == pytest.approx(ellipse_draft.max_e())
     assert ellipse_draft.periapsis >= ellipse_draft.parent_radius
@@ -118,3 +129,12 @@ def test_held_drag_does_not_run_away(ellipse_draft, view, handle):
     back = ellipse_draft.apoapsis if handle is Handle.APOAPSIS else ellipse_draft.periapsis
     assert back == pytest.approx(r0)
     view.unfreeze()
+
+
+def test_click_eccentricity_uses_the_same_fit_in_a_short_box(ellipse_draft):
+    v = PreviewView(400.0, 100.0)
+    ellipse_draft.e = 0.0
+    fx, fy = focus_px(ellipse_draft, v)
+    scale = v.scale(ellipse_draft)
+    drag(ellipse_draft, v, Handle.NONE, fx + 0.3 * ellipse_draft.a * scale, fy)
+    assert ellipse_draft.e == pytest.approx(0.3)

@@ -9,8 +9,10 @@ from spacesim.app.add_body import (
     MASS_UNITS,
     RADIUS_UNITS,
     AddBodyDraft,
+    FieldErrors,
     display_units,
     parse_amount,
+    parse_day_length,
     parse_vector,
 )
 from spacesim.app.orbit_preview import PreviewView
@@ -47,7 +49,8 @@ def _init_fields(draft: AddBodyDraft) -> None:
     f["pos"] = [_fmt(x / 1e3) for x in draft.free_pos]
     f["vel"] = [_fmt(x / 1e3) for x in draft.free_vel]
     f["error"] = ""
-    f["field_error"] = ""
+    f["field_errors"] = FieldErrors()
+    f["day_text"] = _fmt(draft.rotation_period / 86400.0)
     f["free_error"] = ""
 
 
@@ -66,15 +69,16 @@ def _amount_field(
     if changed:
         try:
             result = parse_amount(_dlg[text_key], units, _dlg[unit_key], si)
-            _dlg["field_error"] = ""
+            _dlg["field_errors"].set(label, "")
         except ValueError as err:
-            _dlg["field_error"] = f"{label}: {err}"
+            _dlg["field_errors"].set(label, f"{label}: {err}")
     imgui.same_line()
     names = list(units)
     imgui.set_next_item_width(120)
     chosen, row = imgui.combo(f"{label}##unit", names.index(_dlg[unit_key]), names)
     if chosen:
         _dlg[unit_key] = names[row]
+        _dlg["field_errors"].set(label, "")  # the text is rebuilt from the SI value
         return None, True  # caller refreshes the text from the SI value
     return result, False
 
@@ -143,11 +147,16 @@ def _appearance_section(draft: AddBodyDraft) -> None:
         if message or texture != draft.texture:
             _dlg["error"] = message
         draft.texture = texture
-        days = draft.rotation_period / 86400.0
         imgui.set_next_item_width(140)
-        changed, days = imgui.input_double("Day length (days, 0 = no spin)", days, 0.0, 0.0, "%.6g")
+        changed, _dlg["day_text"] = imgui.input_text("Day length (days, 0 = no spin)", _dlg["day_text"])
         if changed:
-            draft.rotation_period = max(0.0, days) * 86400.0
+            try:
+                draft.rotation_period = parse_day_length(_dlg["day_text"])
+                _dlg["field_errors"].set("Day", "")
+            except ValueError as err:
+                _dlg["field_errors"].set("Day", str(err))
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("Days, or with a unit such as 24 h or 3600 s")
 
 
 def _sync_ghost(state: AppState, draft: AddBodyDraft) -> None:
@@ -159,7 +168,7 @@ def _sync_ghost(state: AppState, draft: AddBodyDraft) -> None:
 
 
 def _add(state: AppState, draft: AddBodyDraft) -> bool:
-    problem = draft.validate(state) or _dlg["field_error"]
+    problem = draft.validate(state) or _dlg["field_errors"].first()
     if not problem and draft.parent_id is None:
         problem = _dlg["free_error"]
     if problem:
@@ -192,6 +201,8 @@ def draw(state: AppState) -> None:
             state.ghost = None
         return
     draft: AddBodyDraft = _dlg["draft"]
+    if draft.ensure_parent(state):  # the parent was absorbed or removed while the dialog was open
+        _dlg["error"] = "The parent no longer exists; choose another one."
     _kind_section(state, draft)
     imgui.separator()
     _parent_section(state, draft)
@@ -202,7 +213,7 @@ def draw(state: AppState) -> None:
     imgui.separator()
     _appearance_section(draft)
     _sync_ghost(state, draft)
-    for message in (_dlg["field_error"], _dlg["error"]):
+    for message in (*_dlg["field_errors"].errors.values(), _dlg["error"]):
         if message:
             imgui.text_colored(ERROR_COLOR, message)
     close = False
