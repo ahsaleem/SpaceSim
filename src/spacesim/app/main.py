@@ -7,29 +7,26 @@ import argparse
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
+from spacesim.core.bodies import BodyKind
 from spacesim.core.scenario import Scenario, load_scenario
+from spacesim.core.world import World
+from spacesim.render.camera import OrbitCamera
+from spacesim.render.renderer import Renderer, RenderOptions
 
 DEFAULT_SCENARIO = "scenarios/earth_moon.toml"
 
-_TEST_SIZE = (512, 512)
+DEFAULT_TIME_WARP = 1000.0  # until Task 6 adds time controls
+SIM_WALL_BUDGET = 0.008  # s of CPU per frame for the integrator
 
 
-def _make_test_framebuffer(ctx: moderngl.Context) -> tuple[moderngl.Texture, moderngl.Framebuffer]:
-    """Temporary spike framebuffer; Task 4 replaces it with a real Renderer."""
-    tex = ctx.texture(_TEST_SIZE, 4)
-    fbo = ctx.framebuffer(color_attachments=[tex])
-    return tex, fbo
-
-
-def _draw_test_framebuffer(fbo: moderngl.Framebuffer) -> None:
-    """Dark blue background with an orange square in the middle."""
-    w, h = fbo.size
-    fbo.use()
-    fbo.scissor = None
-    fbo.clear(0.05, 0.08, 0.25, 1.0)
-    fbo.scissor = (w // 4, h // 4, w // 2, h // 2)
-    fbo.clear(0.95, 0.55, 0.1, 1.0)
-    fbo.scissor = None
+def _default_camera(world: World) -> OrbitCamera:
+    """Camera on the first star or planet, 4 radii out. Task 7 moves this to app/commands.py."""
+    body = next((b for b in world.bodies if b.kind in (BodyKind.STAR, BodyKind.PLANET)), None)
+    if body is None:
+        return OrbitCamera()
+    return OrbitCamera(
+        target_id=body.id, distance=4.0 * body.radius, min_distance=1.05 * body.radius
+    )
 
 
 def _docking_params(viewport_gui, panel_gui) -> hello_imgui.DockingParams:
@@ -64,23 +61,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     scenario: Scenario = load_scenario(args.scenario)
+    sim = scenario.simulation
+    sim.time_warp = DEFAULT_TIME_WARP
+    camera = _default_camera(sim.world)
+    options = RenderOptions()
     gl: dict = {}
     frame = {"n": 0}
 
     def post_init() -> None:
-        gl["ctx"] = moderngl.create_context()
-        gl["tex"], gl["fbo"] = _make_test_framebuffer(gl["ctx"])
+        gl["renderer"] = Renderer(moderngl.create_context())
 
     def viewport_gui() -> None:
         avail = imgui.get_content_region_avail()
-        _draw_test_framebuffer(gl["fbo"])
-        size = (max(avail.x, 1.0), max(avail.y, 1.0))
-        imgui.image(imgui.ImTextureRef(gl["tex"].glo), size, uv0=(0, 1), uv1=(1, 0))
+        w, h = int(avail.x), int(avail.y)
+        if w < 1 or h < 1:
+            return
+        tex = gl["renderer"].render(sim.world, camera, w, h, options, None)
+        imgui.image(imgui.ImTextureRef(tex.glo), (w, h), uv0=(0, 1), uv1=(1, 0))
 
     def panel_gui(name: str) -> None:
         imgui.text(name if name != "Bodies" else f"{name}: {scenario.name}")
 
     def per_frame() -> None:
+        sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         frame["n"] += 1
         if args.frames is not None and frame["n"] >= args.frames:
             hello_imgui.get_runner_params().app_shall_exit = True
