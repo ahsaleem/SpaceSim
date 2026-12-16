@@ -11,7 +11,7 @@ import numpy as np
 
 from spacesim.core.bodies import BodyKind
 from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.kepler import conic_points
+from spacesim.core.kepler import OrbitalElements, conic_points
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
@@ -30,6 +30,8 @@ ORBIT_POINTS = 256
 ORBIT_ALPHA = 0.5
 SELECTED_ORBIT_COLOR = (0.0, 1.0, 1.0, 1.0)
 TRAIL_MAX_ALPHA = 0.8
+GHOST_COLOR = (1.0, 0.85, 0.2, 0.9)
+GHOST_POINTS = 256
 LINE_VERTEX_BYTES = 7 * 4  # position (3f) + RGBA (4f)
 LINE_INITIAL_VERTICES = 65536
 
@@ -53,6 +55,26 @@ def model_matrix(centre: np.ndarray, angle: float, radius: float) -> np.ndarray:
     m[:3, :3] = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) * radius
     m[:3, 3] = centre
     return m
+
+
+@dataclass
+class Ghost:
+    """A draft orbit drawn dashed around its parent while the user edits it."""
+
+    parent_id: int
+    elements: OrbitalElements
+
+
+def dash(points: np.ndarray, closed: bool) -> np.ndarray:
+    """Endpoint pairs of every other segment of a polyline, for moderngl.LINES."""
+    pts = np.asarray(points)
+    nxt = np.roll(pts, -1, axis=0) if closed else pts[1:]
+    start = pts[: len(nxt)][::2]
+    end = nxt[::2]
+    out = np.empty((2 * len(start), pts.shape[1]), dtype=pts.dtype)
+    out[0::2] = start
+    out[1::2] = end
+    return out
 
 
 @dataclass
@@ -147,6 +169,7 @@ class Renderer:
         options: RenderOptions,
         selected_id: int | None,
         trails: Trails | None = None,
+        ghost: Ghost | None = None,
     ) -> moderngl.Texture | None:
         if w < 1 or h < 1:
             return None
@@ -159,7 +182,7 @@ class Renderer:
             self._fbo.depth_mask = True
             self._fbo.clear(*CLEAR_COLOR, depth=1.0)
             if len(world):
-                self._draw_world(world, camera, w, h, options, selected_id, trails)
+                self._draw_world(world, camera, w, h, options, selected_id, trails, ghost)
             self.ctx.blend_func = moderngl.DEFAULT_BLENDING
         return self._color
 
@@ -172,6 +195,7 @@ class Renderer:
         options: RenderOptions,
         selected_id: int | None,
         trails: Trails | None,
+        ghost: Ghost | None = None,
     ) -> None:
         origin = np.zeros(3)
         if camera.target_id is not None:
@@ -230,11 +254,11 @@ class Renderer:
             self._set(prog, "u_selected", body.id == selected_id)
             self._sphere.render(moderngl.TRIANGLES)
 
-        self._draw_lines(world, origin, view, proj, options, selected_id, trails)
+        self._draw_lines(world, origin, view, proj, options, selected_id, trails, ghost)
         if glows:
             self._draw_glows(glows, view, proj)
 
-    def _line_vertices(self, world, origin, options, selected_id, trails):
+    def _line_vertices(self, world, origin, options, selected_id, trails, ghost=None):
         """Build (mode, vertex array) pieces in float64 relative to the origin, then cast."""
         pieces: list[tuple[int, np.ndarray]] = []
 
@@ -275,10 +299,22 @@ class Renderer:
                     rgba[:, :3] = body.color
                     rgba[:, 3] = np.linspace(0.0, TRAIL_MAX_ALPHA, len(pts))
                     add(moderngl.LINE_STRIP, pts, rgba)
+        if ghost is not None:
+            try:
+                centre = world.pos[world.index_of(ghost.parent_id)] - origin
+            except KeyError:
+                centre = None  # the parent is gone: nothing to draw around
+            if centre is not None:
+                pts = conic_points(ghost.elements, GHOST_POINTS)
+                if pts.any():
+                    pairs = dash(pts + centre, closed=not ghost.elements.is_open)
+                    add(moderngl.LINES, pairs, np.asarray(GHOST_COLOR, dtype=np.float32))
         return pieces
 
-    def _draw_lines(self, world, origin, view, proj, options, selected_id, trails) -> None:
-        pieces = self._line_vertices(world, origin, options, selected_id, trails)
+    def _draw_lines(
+        self, world, origin, view, proj, options, selected_id, trails, ghost=None
+    ) -> None:
+        pieces = self._line_vertices(world, origin, options, selected_id, trails, ghost)
         if not pieces:
             return
         total = sum(len(v) for _, v in pieces)

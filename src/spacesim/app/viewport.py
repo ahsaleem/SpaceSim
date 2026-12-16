@@ -39,7 +39,14 @@ class Viewport:
 
         world = state.scenario.simulation.world
         tex = self.renderer.render(
-            world, state.camera, w, h, state.options, state.selected_id, state.trails
+            world,
+            state.camera,
+            w,
+            h,
+            state.options,
+            state.selected_id,
+            state.trails,
+            state.ghost,
         )
         if tex is None:
             return

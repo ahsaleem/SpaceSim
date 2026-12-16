@@ -91,3 +91,25 @@ def test_orbit_lines_and_trails_draw_without_new_buffers(ctx):
     )
     assert r._line_vbo is vbo  # no per-frame allocation
     assert (on != off).any()  # lines changed the image
+
+
+def test_ghost_draws_and_missing_parent_is_skipped(ctx, sun_earth_moon_iss):
+    from spacesim.core.kepler import OrbitalElements
+    from spacesim.render.camera import OrbitCamera
+    from spacesim.render.renderer import GHOST_COLOR, Ghost, Renderer, RenderOptions
+
+    w = sun_earth_moon_iss
+    earth = w.find("Earth")
+    el = OrbitalElements.from_a(3e7, 0.1)
+    cam = OrbitCamera(target_id=earth.id, distance=1e8)
+    opts = RenderOptions(show_orbits=False, show_trails=False)
+    r = Renderer(ctx)
+
+    def count(ghost):
+        tex = r.render(w, cam, 128, 128, opts, None, None, ghost)
+        px = np.frombuffer(tex.read(), dtype=np.uint8).reshape(128, 128, -1)[:, :, :3]
+        want = np.array(GHOST_COLOR[:3]) * GHOST_COLOR[3] * 255
+        return int((np.abs(px.astype(float) - want).max(axis=2) < 40).sum())
+
+    assert count(Ghost(earth.id, el)) > 0
+    assert count(Ghost(9999, el)) == 0
