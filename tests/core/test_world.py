@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
@@ -54,3 +55,13 @@ def test_cached_arrays_follow_mutations():  # review I2 (guards the cache)
     assert w.mu[0] == pytest.approx(2 * mu0)
     w.add(Body("B", "satellite", 1.0, 1.0), [1, 0, 0], [0, 0, 0])
     assert w.massive.tolist() == [True, False] and w.radius.tolist() == [1e6, 1.0]
+
+
+def test_shift_family_moves_descendants_and_keeps_relative_state(sun_earth_moon_iss):
+    w = sun_earth_moon_iss
+    earth, moon, iss = (w.find(n).id for n in ("Earth", "Moon", "ISS"))
+    rel = w.pos[w.index_of(moon)] - w.pos[w.index_of(earth)]
+    w.shift_family(earth, np.array([1e9, 0, 0]), np.array([0, 10.0, 0]))
+    assert np.allclose(w.pos[w.index_of(moon)] - w.pos[w.index_of(earth)], rel)
+    assert sorted(w.descendants(earth)) == sorted([moon, iss])
+    assert w.pos[w.index_of(w.find("Sun").id)].tolist() == [0, 0, 0]

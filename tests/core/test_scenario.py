@@ -1,10 +1,12 @@
 import pathlib
+from datetime import UTC, datetime
 
 import numpy as np
 import pytest
 
 from spacesim.core.hierarchy import find_primary
 from spacesim.core.scenario import ScenarioError, dumps_scenario, load_scenario, loads_scenario
+from spacesim.paths import SCENARIO_DIR
 
 MINI = '''
 name = "mini"
@@ -100,3 +102,34 @@ def test_binary_file_is_a_scenario_error(tmp_path):
 def test_wrong_shapes_are_scenario_errors(text):
     with pytest.raises(ScenarioError):
         loads_scenario(text)
+
+
+def test_scenario_round_trips_epoch_frame_and_emits_light():
+    text = '''name = "x"
+epoch = "2000-01-01T12:00:00Z"
+frame = "ecliptic"
+[[body]]
+name = "Lamp"
+kind = "planet"
+mass = "1 kg"
+radius = "1 m"
+emits_light = true
+state = { pos = [0,0,0], vel = [0,0,0] }
+'''
+    sc = loads_scenario(text)
+    again = loads_scenario(dumps_scenario(sc))
+    assert again.epoch == datetime(2000, 1, 1, 12, tzinfo=UTC)
+    assert again.frame == "ecliptic"
+    assert again.simulation.world.find("Lamp").emits_light is True
+
+
+def test_scenario_rejects_bad_epoch_and_frame():
+    for bad in ('epoch = "yesterday"', 'frame = "galactic"', "epoch = 5",
+                'epoch = "2000-01-01T12:00:00"', "frame = 3"):
+        with pytest.raises(ScenarioError):
+            loads_scenario(f'name = "x"\n{bad}\n')
+
+
+def test_old_scenarios_default_to_no_epoch_equatorial():
+    sc = load_scenario(SCENARIO_DIR / "earth_moon.toml")
+    assert sc.epoch is None and sc.frame == "equatorial"

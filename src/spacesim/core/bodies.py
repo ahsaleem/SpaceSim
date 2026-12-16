@@ -33,6 +33,7 @@ class Body:
     color: tuple[float, float, float] = (1.0, 1.0, 1.0)
     texture: str | None = None
     rotation_period: float = 0.0  # s; 0 = does not spin
+    emits_light: bool = False
     id: int = -1  # assigned by World.add
 
     def __post_init__(self) -> None:

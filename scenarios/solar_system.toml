@@ -1,4 +1,6 @@
 name = "Solar System"
+epoch = "2000-01-01T12:00:00Z"
+frame = "ecliptic"
 description = "The Sun, eight planets and the Moon, from JPL approximate J2000 elements (ecliptic frame)."
 max_dt = "1 h"
 

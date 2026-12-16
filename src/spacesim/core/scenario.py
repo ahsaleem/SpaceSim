@@ -2,8 +2,9 @@
 
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import tomli_w
@@ -14,10 +15,11 @@ from spacesim.core.simulation import Simulation
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
-_TOP_KEYS = {"name", "description", "time", "max_dt", "max_substeps", "barycentric", "body"}
+_TOP_KEYS = {"name", "description", "time", "max_dt", "max_substeps", "barycentric", "body",
+             "epoch", "frame"}
 _BODY_KEYS = {
     "name", "kind", "mass", "radius", "parent", "color", "texture", "rotation_period",
-    "orbit", "state",
+    "orbit", "state", "emits_light",
 }
 _ORBIT_KEYS = {"a", "e", "i", "raan", "argp", "nu", "M"}
 
@@ -31,6 +33,8 @@ class Scenario:
     name: str
     description: str
     simulation: Simulation
+    epoch: datetime | None = None
+    frame: Literal["equatorial", "ecliptic"] = "equatorial"
 
 
 def _check_keys(raw: dict, allowed: set[str], where: str) -> None:
@@ -52,6 +56,18 @@ def _vector(value: Any, what: str) -> np.ndarray:
     return arr
 
 
+def _parse_epoch(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ScenarioError("'epoch' must be an ISO-8601 string")
+    try:
+        epoch = datetime.fromisoformat(value)
+    except ValueError:
+        raise ScenarioError(f"'epoch' is not an ISO-8601 time: '{value}'") from None
+    if epoch.tzinfo is None:
+        raise ScenarioError("'epoch' needs a timezone (e.g. a trailing Z)")
+    return epoch.astimezone(UTC)
+
+
 def _make_body(raw: dict) -> Body:
     kind_name = _required(raw, "kind")
     try:
@@ -67,6 +83,9 @@ def _make_body(raw: dict) -> Body:
         raise ValueError("missing 'radius'")
     if "orbit" in raw and "state" in raw:
         raise ValueError("give either 'orbit' or 'state', not both")
+    emits_light = raw.get("emits_light", False)
+    if not isinstance(emits_light, bool):
+        raise ScenarioError("'emits_light' must be true or false")
     return Body(
         name=raw["name"],
         kind=kind,
@@ -75,6 +94,7 @@ def _make_body(raw: dict) -> Body:
         color=tuple(float(c) for c in raw.get("color", (1.0, 1.0, 1.0))),
         texture=raw.get("texture"),
         rotation_period=parse_quantity(raw.get("rotation_period", 0.0), "s"),
+        emits_light=emits_light,
     )
 
 
@@ -138,6 +158,10 @@ def loads_scenario(text: str) -> Scenario:
         raise ScenarioError("missing 'name'")
     if not isinstance(data["name"], str):
         raise ScenarioError("'name' must be a string")
+    epoch = _parse_epoch(data["epoch"]) if "epoch" in data else None
+    frame = data.get("frame", "equatorial")
+    if frame not in ("equatorial", "ecliptic"):
+        raise ScenarioError("'frame' must be \"equatorial\" or \"ecliptic\"")
     entries = data.get("body", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise ScenarioError("'body' must be a list of [[body]] tables")
@@ -195,7 +219,7 @@ def loads_scenario(text: str) -> Scenario:
         )
     except (ValueError, TypeError) as exc:
         raise ScenarioError(str(exc)) from None
-    return Scenario(data["name"], data.get("description", ""), sim)
+    return Scenario(data["name"], data.get("description", ""), sim, epoch, frame)
 
 
 def load_scenario(path: str | Path) -> Scenario:
@@ -224,11 +248,19 @@ def dumps_scenario(scenario: Scenario) -> str:
             entry["texture"] = b.texture
         if b.rotation_period:
             entry["rotation_period"] = b.rotation_period
+        if b.emits_light:
+            entry["emits_light"] = True
         entry["state"] = {"pos": pos.tolist(), "vel": vel.tolist()}
         bodies.append(entry)
-    doc = {
+    doc: dict[str, Any] = {
         "name": scenario.name,
         "description": scenario.description,
+    }
+    if scenario.epoch is not None:
+        doc["epoch"] = scenario.epoch.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if scenario.frame == "ecliptic":
+        doc["frame"] = "ecliptic"
+    doc |= {
         "time": world.time,
         "max_dt": sim.max_dt,
         "max_substeps": sim.max_substeps,
