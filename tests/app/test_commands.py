@@ -282,3 +282,10 @@ def test_open_binary_file_keeps_current_world(state, tmp_path):
     before = state.scenario
     assert commands.open_scenario(state, bad) is False
     assert state.scenario is before and "pic.jpg" in state.status
+
+
+def test_pick_ignores_ids_no_longer_in_the_world(state):
+    drawn = _drawn(state, [b.id for b in w(state).bodies])
+    earth = w(state).find("Earth").id
+    stale = {**drawn, 9999: (drawn[earth][0], drawn[earth][1] * 2)}  # bigger, same centre
+    assert commands.pick_body(state, stale, 400, 300, 800, 600) == earth

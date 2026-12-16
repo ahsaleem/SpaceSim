@@ -204,7 +204,10 @@ def pick_body(state: AppState, drawn: DrawList, x: float, y: float, w: int, h: i
     """Body under pixel (x, y) (top-left origin) of a w x h viewport, from the last draw."""
     if w < 1 or h < 1 or not drawn:
         return None
-    ids = list(drawn)
+    live = _ids(state.scenario.simulation.world)  # last_draw may predate an absorption
+    ids = [i for i in drawn if i in live]
+    if not ids:
+        return None
     centres = np.array([drawn[i][0] for i in ids], dtype=np.float64)
     radii = np.array([drawn[i][1] for i in ids], dtype=np.float64)
     origin, direction = state.camera.screen_ray(x, y, w, h)
