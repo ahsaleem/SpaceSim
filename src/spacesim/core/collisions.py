@@ -55,6 +55,9 @@ def resolve_collisions(world: World) -> list[CollisionEvent]:
             if absorber.kind is not BodyKind.BLACK_HOLE:
                 absorber.radius = (absorber.radius**3 + absorbed.radius**3) ** (1 / 3)
             world.set_mass(absorber.id, total)
+        for child in world.children_of(absorbed.id):
+            if child.id != absorber.id:
+                child.parent_id = absorber.id  # moons of a swallowed planet now orbit the absorber
         world.remove(absorbed.id)
         gone.add(absorbed.id)
         events.append(

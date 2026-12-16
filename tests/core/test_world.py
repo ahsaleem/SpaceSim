@@ -44,3 +44,13 @@ def test_remove_parent_reparents_children_to_grandparent():  # Review Focus 5
 def test_negative_mass_rejected():
     with pytest.raises(ValueError):
         Body("X", "planet", -1.0, 1.0)
+
+
+def test_cached_arrays_follow_mutations():  # review I2 (guards the cache)
+    w = World()
+    a = w.add(Body("A", "planet", 1e24, 1e6), [0, 0, 0], [0, 0, 0])
+    mu0 = w.mu[0]
+    w.set_mass(a, 2e24)
+    assert w.mu[0] == pytest.approx(2 * mu0)
+    w.add(Body("B", "satellite", 1.0, 1.0), [1, 0, 0], [0, 0, 0])
+    assert w.massive.tolist() == [True, False] and w.radius.tolist() == [1e6, 1.0]

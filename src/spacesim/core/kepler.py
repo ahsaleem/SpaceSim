@@ -127,6 +127,10 @@ def state_to_elements(mu: float, r, v) -> OrbitalElements:
     v = np.asarray(v, dtype=np.float64)
     h = np.cross(r, v)
     h_norm = float(np.linalg.norm(h))
+    if h_norm <= 1e-12 * float(np.linalg.norm(r)) * float(np.linalg.norm(v)) or h_norm == 0.0:
+        # Purely radial motion (dropped from rest, or moving straight up/down): a degenerate
+        # conic with no defined plane. Report it as an open, zero-width orbit with finite angles.
+        return OrbitalElements(0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
     h_hat = h / h_norm
     p = h_norm * h_norm / mu
     r_norm = float(np.linalg.norm(r))
@@ -153,10 +157,12 @@ def state_to_elements(mu: float, r, v) -> OrbitalElements:
 
 
 def conic_points(el: OrbitalElements, n: int = 256, max_radius: float | None = None) -> np.ndarray:
-    """(n, 3) points along the orbit, relative to the focus."""
+    """(n, 3) points along the orbit, relative to the focus. All zeros for radial motion."""
+    if el.p <= 0.0:
+        return np.zeros((n, 3))
     if el.is_open:
         R = max_radius or 20 * el.periapsis
-        nu_asymptote = math.acos(-1 / el.e) - 1e-3
+        nu_asymptote = math.acos(max(-1.0, -1 / el.e)) - 1e-3
         nu_radius = math.acos(min(1.0, max(-1.0, (el.p / R - 1) / el.e)))
         nu_max = min(nu_asymptote, nu_radius)
         nu = np.linspace(-nu_max, nu_max, n)

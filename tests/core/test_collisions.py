@@ -41,3 +41,12 @@ def test_two_test_particles_never_collide():
     w.add(Body("S1", "satellite", 1, 10), [0, 0, 0], [0, 0, 0])
     w.add(Body("S2", "satellite", 1, 10), [1, 0, 0], [0, 0, 0])
     assert resolve_collisions(w) == [] and len(w) == 2
+
+
+def test_children_of_absorbed_parent_follow_the_absorber():  # review I1
+    w = World()
+    star = w.add(Body("Star", "star", M_SUN, 7e8), [0, 0, 0], [0, 0, 0])
+    planet = w.add(Body("P", "planet", M_EARTH, 6.4e6, parent_id=star), [1.5e11, 0, 0], [0, 0, 0])
+    bh = w.add(Body("BH", "black_hole", 5 * M_SUN, parent_id=star), [1e8, 0, 0], [0, 0, 0])
+    resolve_collisions(w)
+    assert w.get(planet).parent_id == bh and w.get(bh).parent_id is None

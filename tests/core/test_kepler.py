@@ -80,3 +80,17 @@ def test_ellipse_conic_points_lie_on_orbit():
 def test_from_a_rejects_inconsistent():
     with pytest.raises(ValueError):
         OrbitalElements.from_a(-1e7, 0.5)
+
+
+@pytest.mark.parametrize("v", [[0.0, 0, 0], [1000.0, 0, 0]])
+def test_radial_motion_is_finite(v):  # review I4
+    el = state_to_elements(MU, [7e6, 0, 0], v)
+    assert all(math.isfinite(getattr(el, f)) for f in ("p", "e", "i", "raan", "argp", "nu"))
+    assert el.period(MU) == math.inf
+    pts = conic_points(el, 16)
+    assert pts.shape == (16, 3) and np.isfinite(pts).all()
+
+
+def test_near_parabolic_conic_points_do_not_raise():  # review minor, Review Focus 2
+    el = OrbitalElements(p=1.4e7, e=1 - 5e-13, i=0.0, raan=0.0, argp=0.0, nu=0.0)
+    assert np.isfinite(conic_points(el, 16)).all()

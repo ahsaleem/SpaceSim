@@ -72,3 +72,8 @@ def test_every_bundled_scenario_runs(path):
     for _ in range(50):
         sim.advance(0.016)
     assert np.isfinite(sim.world.pos).all()
+
+
+def test_zero_max_dt_is_a_scenario_error():  # review I5
+    with pytest.raises(ScenarioError, match="max_dt"):
+        loads_scenario('max_dt = "0 s"\n' + MINI)

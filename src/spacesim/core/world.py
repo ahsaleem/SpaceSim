@@ -14,6 +14,7 @@ class World:
         self.acc_cache: np.ndarray | None = None
         self._index: dict[int, int] = {}
         self._next_id = 0
+        self._arrays: dict[str, np.ndarray] = {}
 
     def __len__(self) -> int:
         return len(self.bodies)
@@ -25,7 +26,7 @@ class World:
         self.bodies.append(body)
         self.pos = np.vstack([self.pos, np.asarray(pos, dtype=np.float64).reshape(1, 3)])
         self.vel = np.vstack([self.vel, np.asarray(vel, dtype=np.float64).reshape(1, 3)])
-        self.acc_cache = None
+        self.invalidate()
         return body.id
 
     def remove(self, body_id: int) -> Body:
@@ -37,7 +38,7 @@ class World:
         for child in self.bodies:
             if child.parent_id == body_id:
                 child.parent_id = body.parent_id
-        self.acc_cache = None
+        self.invalidate()
         return body
 
     def index_of(self, body_id: int) -> int:
@@ -57,16 +58,28 @@ class World:
         body.mass = mass
         if body.kind is BodyKind.BLACK_HOLE:
             body.radius = schwarzschild_radius(mass)
+        self.invalidate()
+
+    def invalidate(self) -> None:
+        """Drop cached arrays. Call after editing Body fields or pos/vel by hand."""
+        self._arrays.clear()
         self.acc_cache = None
+
+    def _cached(self, key: str, build) -> np.ndarray:
+        if key not in self._arrays:
+            self._arrays[key] = build()
+        return self._arrays[key]
 
     @property
     def mu(self) -> np.ndarray:
-        return np.array([b.mu for b in self.bodies], dtype=np.float64)
+        return self._cached("mu", lambda: np.array([b.mu for b in self.bodies], dtype=np.float64))
 
     @property
     def massive(self) -> np.ndarray:
-        return np.array([b.is_massive for b in self.bodies], dtype=bool)
+        return self._cached("massive", lambda: np.array([b.is_massive for b in self.bodies], dtype=bool))
 
     @property
     def radius(self) -> np.ndarray:
-        return np.array([b.radius for b in self.bodies], dtype=np.float64)
+        return self._cached(
+            "radius", lambda: np.array([b.radius for b in self.bodies], dtype=np.float64)
+        )
