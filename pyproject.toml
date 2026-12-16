@@ -12,10 +12,10 @@ dependencies = [
     "moderngl>=5.10",
     "imgui-bundle>=1.6",
     "pillow>=10",
+    "sgp4>=2.23",
 ]
 
 [project.optional-dependencies]
-tle = ["skyfield>=1.46"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]

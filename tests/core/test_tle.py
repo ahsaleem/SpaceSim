@@ -1,0 +1,108 @@
+"""TLE parsing and SGP4 states."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import numpy as np
+import pytest
+from sgp4.api import Satrec
+
+from spacesim.core.tle import (
+    OBLIQUITY_J2000,
+    TleError,
+    equatorial_to_ecliptic,
+    parse_tle_text,
+    tle_epoch,
+    tle_state,
+)
+
+L0 = "ISS (ZARYA)"
+L1 = "1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927"
+L2 = "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537"
+ISS = f"{L0}\n{L1}\n{L2}\n"
+
+
+def _iss():
+    recs, errs = parse_tle_text(ISS)
+    assert not errs
+    return recs[0]
+
+
+def test_parse_three_line_set():
+    recs, errs = parse_tle_text(ISS)
+    assert errs == []
+    assert len(recs) == 1
+    assert recs[0].name == "ISS (ZARYA)"
+    assert recs[0].norad_id == 25544
+
+
+def test_parse_two_line_sets_many_at_once():
+    text = f"{L1}\r\n{L2}\r\n\r\n{L1}  \r\n{L2}   \r\n"
+    recs, errs = parse_tle_text(text)
+    assert errs == []
+    assert [r.name for r in recs] == ["NORAD 25544", "NORAD 25544"]
+
+
+def test_bad_checksum_reported_and_others_kept():
+    bad = L1[:20] + "9" + L1[21:]
+    text = f"{ISS}X\n{bad}\n{L2}\n{ISS}"
+    recs, errs = parse_tle_text(text)
+    assert len(recs) == 2
+    assert len(errs) == 1
+    assert errs[0].startswith("line ")
+
+
+def test_truncated_and_mismatched_ids_reported():
+    recs, errs = parse_tle_text(f"{L1[:50]}\n{L2}\n")
+    assert recs == [] and len(errs) >= 1
+    assert all(e.startswith("line ") for e in errs)
+    # Different catalogue number on line 2, with its checksum fixed up.
+    body = L2[:2] + "25545" + L2[7:68]
+    total = sum(int(c) if c.isdigit() else (1 if c == "-" else 0) for c in body)
+    l2 = body + str(total % 10)
+    recs, errs = parse_tle_text(f"{L1}\n{l2}\n{ISS}")
+    assert len(recs) == 1
+    assert len(errs) == 1 and errs[0].startswith("line ")
+
+
+def test_garbage_text_gives_errors_not_exceptions():
+    junk = np.random.default_rng(1).bytes(2000).decode("utf-8", errors="replace")
+    recs, errs = parse_tle_text(junk)
+    assert isinstance(recs, list) and isinstance(errs, list)
+    assert parse_tle_text("") == ([], [])
+
+
+def test_tle_epoch():
+    ep = tle_epoch(_iss())
+    assert ep.tzinfo is not None
+    want = datetime(2008, 9, 20, 12, 25, 40, tzinfo=UTC)
+    assert abs((ep - want).total_seconds()) < 1.0
+
+
+def test_tle_state_at_epoch_is_low_earth_orbit():
+    rec = _iss()
+    r, v = tle_state(rec, tle_epoch(rec))
+    assert 6.6e6 < np.linalg.norm(r) < 6.8e6
+    assert 7.6e3 < np.linalg.norm(v) < 7.8e3
+
+
+def test_naive_datetime_treated_as_utc():
+    rec = _iss()
+    ep = tle_epoch(rec)
+    r1, _ = tle_state(rec, ep)
+    r2, _ = tle_state(rec, ep.replace(tzinfo=None))
+    assert np.allclose(r1, r2)
+
+
+def test_decayed_propagation_raises_tle_error(monkeypatch):
+    rec = _iss()
+    monkeypatch.setattr(Satrec, "sgp4", lambda self, jd, fr: (6, (0, 0, 0), (0, 0, 0)))
+    with pytest.raises(TleError, match="ISS \\(ZARYA\\): satellite has decayed"):
+        tle_state(rec, tle_epoch(rec) + timedelta(days=7300))
+
+
+def test_equatorial_to_ecliptic_rotates_pole():
+    out = equatorial_to_ecliptic(np.array([0.0, 0.0, 1.0]))
+    assert np.allclose(out, [0.0, np.sin(OBLIQUITY_J2000), np.cos(OBLIQUITY_J2000)])
+    assert np.allclose(equatorial_to_ecliptic(np.array([1.0, 0.0, 0.0])), [1, 0, 0])
