@@ -4,17 +4,50 @@ A space simulator written in Python. Planets, moons, satellites, stars and black
 real N-body gravity. Bodies are placed using ordinary orbital elements, and you can nest them as deep
 as you like: a satellite of a moon of a planet of a star.
 
-> **Status:** v0.3. The headless engine (Phase 1) is done. The 3D viewer (Phase 2) is next. Until it
-> lands, the old PyQt version still lives in [`legacy/`](legacy/) (`cd legacy && python main.py`).
+![SpaceSim showing Earth, the Moon's orbit and the Inspector](docs/screenshot.png)
 
 ## Quick start
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate          # Windows  (macOS/Linux: source .venv/bin/activate)
+.venv\Scriptsctivate          # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -e ".[dev]"
-pytest                          # everything should be green
-python -m spacesim run scenarios/solar_system.toml --days 365
+spacesim                        # opens scenarios/earth_moon.toml
+```
+
+Pass a scenario to open it instead: `spacesim scenarios/solar_system.toml`. The viewer needs
+OpenGL 3.3. Add `--frames 300` to have it exit by itself after 300 frames.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Left-drag in the viewport | Orbit the camera around its target |
+| Mouse wheel | Zoom |
+| Click a body | Select it (click empty space to deselect) |
+| Double-click a body | Select it and focus the camera on it |
+| `Space` | Pause / resume |
+| `.` and `,` | Faster / slower time warp |
+| `F` | Focus the selected body |
+| `Delete` | Remove the selected body |
+| `Ctrl+S` / `Ctrl+O` | Save / open a scenario |
+
+The keys work while the viewport or its window is focused. The Bodies panel (left) is a tree of who
+orbits whom: click to select, double-click to focus. The Inspector (right) shows the selected body's
+mass, radius and orbit. Edit the orbit fields and press Apply to change it.
+
+## Menus
+
+- **File:** Open... (`Ctrl+O`), Save (`Ctrl+S`), Save As..., Quit.
+- **Edit:** Add body... adds a satellite, moon or other body in orbit around the selected body.
+- **View:** toggle orbit lines, trails and exaggerated body sizes.
+
+## Headless CLI
+
+The engine also runs without a window, which is handy for checking a scenario:
+
+```bash
+spacesim-cli run scenarios/solar_system.toml --days 365
 ```
 
 ```
@@ -28,7 +61,7 @@ energy drift: 1.05e-12
 ```
 
 Options: `--days` sets how much time to simulate (default 1). `--warp` sets simulated seconds per real
-second (default 1e5).
+second (default 1e5). `python -m spacesim run ...` does the same thing.
 
 ## Scenarios
 
@@ -93,12 +126,23 @@ src/spacesim/
     collisions.py   merges and impacts
     simulation.py   time warp and substepping
     scenario.py     TOML load/save
+  render/      ModernGL drawing: camera, shaders, textures, trails (no UI toolkit)
+  app/         imgui-bundle desktop viewer: state, commands, panels, viewport, entry point
   cli.py       headless runner
 scenarios/     example scenarios
 assets/        textures
-docs/superpowers/  design spec and implementation plans (roadmap lives there)
-legacy/        the original PyQt version, until the new viewer replaces it
+tests/         pytest suite (GL tests are marked `gl`)
+docs/superpowers/  design spec and implementation plans
 ```
 
 The rule that keeps this easy to work on: **`core` never imports graphics or UI code.** All of the
-physics can be tested in milliseconds without a window.
+physics can be tested in milliseconds without a window. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Roadmap
+
+- **Phase 3:** spaceflight (burns and manoeuvres) and TLE/NORAD import (the `[tle]` extra is already
+  declared for it).
+- **Phase 4:** asteroid belts, planetary rings and black-hole lensing.
+- **Phase 5:** polish.
+
+The full design is in [docs/superpowers/specs/2026-12-16-spacesim-v2-design.md](docs/superpowers/specs/2026-12-16-spacesim-v2-design.md).
