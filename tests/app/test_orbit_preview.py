@@ -100,3 +100,21 @@ def test_body_grabbable_anywhere_on_ellipse(ellipse_draft, view):
     assert hit_handle(ellipse_draft, view, x, y) is Handle.BODY
     drag(ellipse_draft, view, Handle.BODY, x, y)
     assert ellipse_draft.nu == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("handle", [Handle.APOAPSIS, Handle.PERIAPSIS])
+def test_held_drag_does_not_run_away(ellipse_draft, view, handle):
+    pos = apoapsis_px if handle is Handle.APOAPSIS else periapsis_px
+    r0 = ellipse_draft.apoapsis if handle is Handle.APOAPSIS else ellipse_draft.periapsis
+    px, py = pos(ellipse_draft, view)
+    view.freeze(ellipse_draft)
+    target = (px + 20, py)
+    drag(ellipse_draft, view, handle, *target)
+    first = ellipse_draft.apoapsis if handle is Handle.APOAPSIS else ellipse_draft.periapsis
+    drag(ellipse_draft, view, handle, *target)
+    second = ellipse_draft.apoapsis if handle is Handle.APOAPSIS else ellipse_draft.periapsis
+    assert second == pytest.approx(first)
+    drag(ellipse_draft, view, handle, px, py)
+    back = ellipse_draft.apoapsis if handle is Handle.APOAPSIS else ellipse_draft.periapsis
+    assert back == pytest.approx(r0)
+    view.unfreeze()

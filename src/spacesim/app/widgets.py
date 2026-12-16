@@ -114,7 +114,9 @@ def _canvas(draft: OrbitDraft, view: PreviewView, st: dict) -> bool:
         if wheel:
             view.zoom = min(max(view.zoom * 1.1**wheel, ZOOM_RANGE[0]), ZOOM_RANGE[1])
     if hovered and imgui.is_mouse_clicked(imgui.MouseButton_.left):
+        view.unfreeze()
         st["handle"] = op.hit_handle(draft, view, mx, my)
+        view.freeze(draft)
         changed = True  # a press on empty canvas already sets e
         op.drag(draft, view, st["handle"], mx, my)
     elif st["handle"] is not None and imgui.is_mouse_down(imgui.MouseButton_.left):
@@ -122,6 +124,7 @@ def _canvas(draft: OrbitDraft, view: PreviewView, st: dict) -> bool:
         changed = True
     else:
         st["handle"] = None
+        view.unfreeze()
     if changed:
         draft.error = ""
 

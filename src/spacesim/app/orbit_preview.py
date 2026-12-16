@@ -24,13 +24,27 @@ class PreviewView:
     width: float
     height: float
     zoom: float = 1.0
+    # (scale, focus_x, focus_y) captured by freeze(): the mapping stays put while a handle is held
+    _frozen: tuple[float, float, float] | None = None
+
+    def freeze(self, draft: OrbitDraft) -> None:
+        """Pin the px<->metre mapping (call on press) so the cursor and handle stay together."""
+        self._frozen = None
+        self._frozen = (self.scale(draft), *self.focus_px(draft))
+
+    def unfreeze(self) -> None:
+        self._frozen = None
 
     def scale(self, draft: OrbitDraft) -> float:
         """Pixels per metre: the apoapsis-to-periapsis span fills 90 % of the width at zoom 1."""
+        if self._frozen is not None:
+            return self._frozen[0]
         return FIT_FRACTION * self.width / (2 * draft.a) * self.zoom
 
     def focus_px(self, draft: OrbitDraft) -> tuple[float, float]:
         """The ellipse is centred on the canvas, so the focus sits left of centre by a*e."""
+        if self._frozen is not None:
+            return self._frozen[1], self._frozen[2]
         return self.width / 2 - draft.a * draft.e * self.scale(draft), self.height / 2
 
 
