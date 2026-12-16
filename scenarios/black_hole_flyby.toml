@@ -1,0 +1,45 @@
+name = "Black Hole Flyby"
+description = "A 5 solar-mass black hole crashes through a quiet three-planet system."
+max_dt = "1 h"
+
+[[body]]
+name = "Ember"
+kind = "star"
+mass = "1 Msun"
+radius = "696000 km"
+color = [1.0, 0.75, 0.4]
+
+[[body]]
+name = "Cinder"
+kind = "planet"
+parent = "Ember"
+mass = "1 Mearth"
+radius = "6371 km"
+color = [0.9, 0.5, 0.3]
+orbit = { a = "0.5 AU" }
+
+[[body]]
+name = "Ash"
+kind = "planet"
+parent = "Ember"
+mass = "1 Mearth"
+radius = "6371 km"
+color = [0.6, 0.6, 0.65]
+orbit = { a = "1 AU", nu = 120 }
+
+[[body]]
+name = "Slate"
+kind = "planet"
+parent = "Ember"
+mass = "1 Mearth"
+radius = "6371 km"
+color = [0.4, 0.55, 0.8]
+orbit = { a = "2 AU", nu = 240 }
+
+[[body]]
+name = "Abyss"
+kind = "black_hole"
+parent = "Ember"
+mass = "5 Msun"
+color = [0.0, 0.0, 0.0]
+state = { pos = [-2.244e12, 4.488e11, 0.0], vel = [30000.0, 0.0, 0.0] }

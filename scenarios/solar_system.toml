@@ -1,0 +1,95 @@
+name = "Solar System"
+description = "The Sun, eight planets and the Moon, from JPL approximate J2000 elements (ecliptic frame)."
+max_dt = "1 h"
+
+[[body]]
+name = "Sun"
+kind = "star"
+mass = "1.98847e30 kg"
+radius = "695700 km"
+texture = "sun.jpg"
+color = [1.0, 0.85, 0.4]
+
+[[body]]
+name = "Mercury"
+kind = "planet"
+parent = "Sun"
+mass = "3.3011e+23 kg"
+radius = "2439.7 km"
+color = [0.6, 0.55, 0.5]
+orbit = { a = "0.38709927 AU", e = 0.20563593, i = 7.00497902, raan = 48.33076593, argp = 29.12703035, M = 174.79252722 }
+
+[[body]]
+name = "Venus"
+kind = "planet"
+parent = "Sun"
+mass = "4.8675e+24 kg"
+radius = "6051.8 km"
+color = [0.95, 0.8, 0.5]
+orbit = { a = "0.72333566 AU", e = 0.00677672, i = 3.39467605, raan = 76.67984255, argp = 54.92262463, M = 50.37663232 }
+
+[[body]]
+name = "Earth"
+kind = "planet"
+parent = "Sun"
+mass = "5.9722e+24 kg"
+radius = "6371 km"
+texture = "earth_day.jpg"
+rotation_period = "86164 s"
+color = [0.3, 0.5, 1.0]
+orbit = { a = "1.00000261 AU", e = 0.01671123, i = 0, raan = 0, argp = 102.93768193, M = 357.52688973 }
+
+[[body]]
+name = "Mars"
+kind = "planet"
+parent = "Sun"
+mass = "6.4171e+23 kg"
+radius = "3389.5 km"
+color = [0.9, 0.4, 0.25]
+orbit = { a = "1.52371034 AU", e = 0.0933941, i = 1.84969142, raan = 49.55953891, argp = 286.4968315, M = 19.39019754 }
+
+[[body]]
+name = "Jupiter"
+kind = "planet"
+parent = "Sun"
+mass = "1.89819e+27 kg"
+radius = "69911 km"
+color = [0.85, 0.7, 0.55]
+orbit = { a = "5.202887 AU", e = 0.04838624, i = 1.30439695, raan = 100.47390909, argp = 274.25457074, M = 19.66796068 }
+
+[[body]]
+name = "Saturn"
+kind = "planet"
+parent = "Sun"
+mass = "5.6834e+26 kg"
+radius = "58232 km"
+color = [0.9, 0.8, 0.55]
+orbit = { a = "9.53667594 AU", e = 0.05386179, i = 2.48599187, raan = 113.66242448, argp = 338.93645383, M = 317.35536592 }
+
+[[body]]
+name = "Uranus"
+kind = "planet"
+parent = "Sun"
+mass = "8.681e+25 kg"
+radius = "25362 km"
+color = [0.6, 0.85, 0.9]
+orbit = { a = "19.18916464 AU", e = 0.04725744, i = 0.77263783, raan = 74.01692503, argp = 96.93735127, M = 142.28382821 }
+
+[[body]]
+name = "Neptune"
+kind = "planet"
+parent = "Sun"
+mass = "1.02413e+26 kg"
+radius = "24622 km"
+color = [0.35, 0.5, 0.95]
+orbit = { a = "30.06992276 AU", e = 0.00859048, i = 1.77004347, raan = 131.78422574, argp = 273.18053653, M = 259.91520804 }
+
+[[body]]
+name = "Moon"
+kind = "moon"
+parent = "Earth"
+mass = "7.342e22 kg"
+radius = "1737.4 km"
+texture = "moon.jpg"
+color = [0.7, 0.7, 0.7]
+orbit = { a = "384400 km", e = 0.0549, i = 5.145 }
