@@ -1,0 +1,155 @@
+"""App commands: everything the panels and viewport do that is not drawing (no imgui, no GL)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from spacesim.app.state import AppState
+from spacesim.core.bodies import BodyKind
+from spacesim.core.collisions import CollisionEvent
+from spacesim.core.world import World
+from spacesim.render.camera import project_to_screen
+from spacesim.render.geometry import ray_sphere_pick
+
+WARP_STEPS = (0.1, 1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7)
+
+FOCUS_MIN_FACTOR = 1.05  # camera.min_distance = this * radius
+FOCUS_DISTANCE_FACTOR = 4.0  # distance after a focus that had to move the camera
+FOCUS_MAX_FACTOR = 1000.0  # a distance beyond this * radius is reset on focus
+MIN_FOCUS_RADIUS = 1.0  # m; keeps the camera off a zero-radius body
+LABEL_MIN_PX = 2.0  # bodies smaller than this on screen lose their label in a crowd
+LABEL_CROWD = 50  # "a crowd": more bodies than this on screen
+
+# What the renderer drew last frame: {body_id: (render-space centre, displayed radius)}.
+DrawList = dict[int, tuple[np.ndarray, float]]
+
+
+def _world(state: AppState) -> World:
+    return state.scenario.simulation.world
+
+
+def _ids(world: World) -> set[int]:
+    return {b.id for b in world.bodies}
+
+
+def warp_up(state: AppState) -> None:
+    sim = state.scenario.simulation
+    sim.time_warp = next((s for s in WARP_STEPS if s > sim.time_warp), WARP_STEPS[-1])
+
+
+def warp_down(state: AppState) -> None:
+    sim = state.scenario.simulation
+    sim.time_warp = next((s for s in reversed(WARP_STEPS) if s < sim.time_warp), WARP_STEPS[0])
+
+
+def select(state: AppState, body_id: int | None) -> None:
+    state.selected_id = body_id
+
+
+def focus(state: AppState, body_id: int) -> None:
+    radius = max(_world(state).get(body_id).radius, MIN_FOCUS_RADIUS)
+    cam = state.camera
+    cam.target_id = body_id
+    cam.min_distance = FOCUS_MIN_FACTOR * radius
+    if not cam.min_distance <= cam.distance <= FOCUS_MAX_FACTOR * radius:
+        cam.distance = max(FOCUS_DISTANCE_FACTOR * radius, cam.min_distance)
+
+
+def focus_default(state: AppState) -> None:
+    """Focus the first star or planet, else the heaviest body; untarget an empty world."""
+    bodies = _world(state).bodies
+    if not bodies:
+        state.camera.target_id = None
+        return
+    body = next((b for b in bodies if b.kind in (BodyKind.STAR, BodyKind.PLANET)), None)
+    if body is None:
+        body = max(bodies, key=lambda b: b.mass)
+    focus(state, body.id)
+
+
+def event_text(event: CollisionEvent) -> str:
+    return f"{event.absorbed_name} collided with {event.absorber_name}"
+
+
+def remove_body(state: AppState, body_id: int) -> None:
+    world = _world(state)
+    body = world.get(body_id)
+    if state.camera.target_id == body_id and body.parent_id is not None:
+        focus(state, body.parent_id)
+    world.remove(body_id)
+    state.trails.forget(body_id)
+    state.status = f"Removed {body.name}"
+    sync_after_world_change(state)
+
+
+def sync_after_world_change(state: AppState) -> None:
+    """Drop references to vanished bodies and report new collision events. Call every frame."""
+    sim = state.scenario.simulation
+    world = sim.world
+    live = _ids(world)
+    new_events = sim.events[state.seen_events :]
+
+    if state.selected_id is not None and state.selected_id not in live:
+        state.selected_id = None
+
+    target = state.camera.target_id
+    if target is not None and target not in live:
+        for event in new_events:  # follow the target through (possibly chained) absorptions
+            if event.absorbed_id == target:
+                target = event.absorber_id
+        if target in live:
+            focus(state, target)
+        else:
+            focus_default(state)
+
+    if new_events:
+        state.status = event_text(new_events[-1])
+    state.seen_events = len(sim.events)
+
+
+def pick_body(state: AppState, drawn: DrawList, x: float, y: float, w: int, h: int) -> int | None:
+    """Body under pixel (x, y) (top-left origin) of a w x h viewport, from the last draw."""
+    if w < 1 or h < 1 or not drawn:
+        return None
+    ids = list(drawn)
+    centres = np.array([drawn[i][0] for i in ids], dtype=np.float64)
+    radii = np.array([drawn[i][1] for i in ids], dtype=np.float64)
+    origin, direction = state.camera.screen_ray(x, y, w, h)
+    row = ray_sphere_pick(origin, direction, centres, radii)
+    return None if row is None else ids[row]
+
+
+def label_positions(
+    state: AppState, drawn: DrawList, w: int, h: int
+) -> list[tuple[str, float, float]]:
+    """(name, x, y) pixel anchors for body labels, top-left origin.
+
+    Bodies behind the camera or off screen get no label. When more than LABEL_CROWD bodies are
+    on screen, bodies whose true size is under LABEL_MIN_PX pixels lose theirs too.
+    """
+    if w < 1 or h < 1 or not drawn:
+        return []
+    world = _world(state)
+    cam = state.camera
+    live = _ids(world)
+    ids = [i for i in drawn if i in live]
+    if not ids:
+        return []
+    centres = np.array([drawn[i][0] for i in ids], dtype=np.float64)
+    px, visible = project_to_screen(centres, cam.view(), cam.projection(w / h), w, h)
+    on_screen = visible & (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
+    if not on_screen.any():
+        return []
+    keep = on_screen
+    if on_screen.sum() > LABEL_CROWD:
+        dist = np.linalg.norm(centres - cam.eye_offset(), axis=1)
+        m_per_px = 2.0 * np.maximum(dist, 1e-300) * math.tan(cam.fov_y / 2.0) / h
+        true_radius = np.array([world.get(i).radius for i in ids])
+        keep = on_screen & (2.0 * true_radius / m_per_px >= LABEL_MIN_PX)
+    return [
+        (world.get(body_id).name, float(px[k, 0]), float(px[k, 1]))
+        for k, body_id in enumerate(ids)
+        if keep[k]
+    ]

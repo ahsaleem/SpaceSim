@@ -54,3 +54,17 @@ def test_point_behind_camera_not_visible_and_finite():
     px, ok = project_to_screen(behind, cam.view(), cam.projection(1.0), 800, 600)
     assert not ok[0]
     assert np.all(np.isfinite(px))
+
+
+def test_off_centre_projection_round_trips_through_screen_ray():
+    cam = OrbitCamera(distance=1e7, yaw=1.1, pitch=-0.3)
+    w, h = 800, 600
+    point = np.array([2.1e6, -1.3e6, 2.5e6])
+    px, ok = project_to_screen(point[None, :], cam.view(), cam.projection(w / h), w, h)
+    assert ok[0]
+    x, y = px[0]
+    assert abs(x - w / 2) > 50 and abs(y - h / 2) > 50  # genuinely off-centre in x and y
+    o, d = cam.screen_ray(x, y, w, h)
+    v = point - o
+    miss = np.linalg.norm(v - (v @ d) * d)
+    assert miss <= 1e-6 * np.linalg.norm(v)

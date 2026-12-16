@@ -1,0 +1,161 @@
+from pathlib import Path
+
+import pytest
+
+from spacesim.app import commands
+from spacesim.app.state import AppState
+from spacesim.core.scenario import load_scenario
+from spacesim.render.camera import OrbitCamera
+from spacesim.render.renderer import RenderOptions
+from spacesim.render.trails import Trails
+
+
+@pytest.fixture
+def state():
+    sc = load_scenario("scenarios/earth_moon.toml")
+    s = AppState(sc, Path("scenarios/earth_moon.toml"), OrbitCamera(), RenderOptions(), Trails())
+    commands.focus(s, sc.simulation.world.find("Earth").id)
+    return s
+
+
+def w(s):
+    return s.scenario.simulation.world
+
+
+def test_focus_sets_min_distance(state):
+    assert state.camera.min_distance == pytest.approx(1.05 * 6.371e6)
+
+
+def test_removing_focused_and_selected_body_retargets_parent(state):  # Review Focus 1
+    moon = w(state).find("Moon").id
+    commands.focus(state, moon)
+    commands.select(state, moon)
+    commands.remove_body(state, moon)
+    commands.sync_after_world_change(state)
+    assert state.selected_id is None and state.camera.target_id == w(state).find("Earth").id
+
+
+def test_absorbed_target_follows_absorber(state):  # Review Focus 1
+    iss = w(state).find("ISS")
+    earth = w(state).find("Earth")
+    commands.focus(state, iss.id)
+    i = w(state).index_of(iss.id)
+    w(state).pos[i] = w(state).pos[w(state).index_of(earth.id)] + [1e6, 0, 0]  # inside Earth
+    state.scenario.simulation.step(1.0)
+    commands.sync_after_world_change(state)
+    assert state.camera.target_id == earth.id and "ISS" in state.status
+
+
+def test_warp_steps_clamp(state):
+    for _ in range(20):
+        commands.warp_up(state)
+    assert state.scenario.simulation.time_warp == 1e7
+    for _ in range(20):
+        commands.warp_down(state)
+    assert state.scenario.simulation.time_warp == 0.1
+
+
+def test_warp_moves_to_nearest_step_from_off_step_value(state):
+    state.scenario.simulation.time_warp = 50.0
+    commands.warp_up(state)
+    assert state.scenario.simulation.time_warp == 100
+    state.scenario.simulation.time_warp = 50.0
+    commands.warp_down(state)
+    assert state.scenario.simulation.time_warp == 10
+
+
+def test_focus_resets_distance_only_when_out_of_range(state):
+    moon = w(state).find("Moon")
+    state.camera.distance = 1e7  # inside [1.05 r, 1000 r] for the Moon
+    commands.focus(state, moon.id)
+    assert state.camera.distance == 1e7
+    state.camera.distance = 1e13
+    commands.focus(state, moon.id)
+    assert state.camera.distance == pytest.approx(4 * moon.radius)
+
+
+def test_focus_default_picks_first_star_or_planet(state):
+    state.camera.target_id = None
+    commands.focus_default(state)
+    assert state.camera.target_id == w(state).find("Earth").id
+
+
+def test_sync_reports_last_of_several_new_events(state):
+    world = w(state)
+    earth = world.find("Earth")
+    for name in ("ISS", "Moon"):
+        world.pos[world.index_of(world.find(name).id)] = world.pos[
+            world.index_of(earth.id)
+        ] + [1e6, 0, 0]
+    world.invalidate()
+    state.scenario.simulation.step(1.0)
+    events = state.scenario.simulation.events
+    assert len(events) == 2
+    commands.sync_after_world_change(state)
+    last = events[-1]
+    assert state.status == f"{last.absorbed_name} collided with {last.absorber_name}"
+    assert state.seen_events == 2
+
+
+def test_remove_body_clears_selection_and_forgets_trail(state):
+    moon = w(state).find("Moon").id
+    state.trails.record(w(state))
+    commands.select(state, moon)
+    commands.remove_body(state, moon)
+    assert state.selected_id is None
+    assert len(state.trails.points(moon)) == 0
+    assert w(state).find("Moon") is None
+    assert "Moon" in state.status
+
+
+def _drawn(s, ids):
+    """A renderer-style last_draw: centres relative to the camera target, true radii."""
+    world = w(s)
+    origin = world.pos[world.index_of(s.camera.target_id)]
+    return {
+        i: (world.pos[world.index_of(i)] - origin, world.get(i).radius)
+        for i in ids
+    }
+
+
+def test_pick_centre_hits_focused_body_and_empty_corner_misses(state):
+    earth = w(state).find("Earth").id
+    drawn = _drawn(state, [b.id for b in w(state).bodies])
+    assert commands.pick_body(state, drawn, 400, 300, 800, 600) == earth
+    assert commands.pick_body(state, drawn, 2, 2, 800, 600) is None
+    assert commands.pick_body(state, drawn, 400, 300, 0, 600) is None
+
+
+def test_pick_off_centre_body_maps_row_back_to_id(state):
+    moon = w(state).find("Moon").id
+    commands.focus(state, w(state).find("Earth").id)
+    state.camera.distance = 1e9  # Earth and Moon both in view
+    drawn = _drawn(state, [b.id for b in w(state).bodies])
+    labels = {name: (x, y) for name, x, y in commands.label_positions(state, drawn, 800, 600)}
+    x, y = labels["Moon"]
+    assert commands.pick_body(state, drawn, x, y, 800, 600) == moon
+
+
+def test_labels_skip_bodies_behind_camera_and_empty_viewport(state):
+    world = w(state)
+    earth = world.find("Earth").id
+    drawn = _drawn(state, [earth])
+    behind = 2 * state.camera.eye_offset()
+    drawn[world.find("Moon").id] = (behind, 1.0)
+    names = [n for n, _, _ in commands.label_positions(state, drawn, 800, 600)]
+    assert names == ["Earth"]
+    assert commands.label_positions(state, drawn, 0, 0) == []
+
+
+def test_labels_hide_tiny_bodies_in_a_crowd(state):
+    from spacesim.core.bodies import Body
+
+    world = w(state)
+    earth_pos = world.pos[world.index_of(world.find("Earth").id)]
+    for k in range(55):
+        world.add(Body(f"debris{k}", "asteroid", 1.0, 1.0), earth_pos + [7e6 + k * 1e4, 0, 0], [0, 0, 0])
+    drawn = _drawn(state, [b.id for b in world.bodies])
+    names = [n for n, _, _ in commands.label_positions(state, drawn, 800, 600)]
+    assert "Earth" in names and not any(n.startswith("debris") for n in names)
+    few = {i: drawn[i] for i in list(drawn)[-10:]}
+    assert len(commands.label_positions(state, few, 800, 600)) == 10

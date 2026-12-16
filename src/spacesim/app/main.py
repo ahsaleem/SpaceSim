@@ -3,34 +3,26 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.core.bodies import BodyKind
-from spacesim.core.scenario import Scenario, load_scenario
-from spacesim.core.world import World
+from spacesim.app import commands, panels
+from spacesim.app.state import AppState
+from spacesim.app.viewport import Viewport
+from spacesim.core.scenario import load_scenario
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import Renderer, RenderOptions
 from spacesim.render.trails import Trails
 
 DEFAULT_SCENARIO = "scenarios/earth_moon.toml"
 
-DEFAULT_TIME_WARP = 1000.0  # until Task 6 adds time controls
+INITIAL_TIME_WARP = 1e3  # one of commands.WARP_STEPS
 SIM_WALL_BUDGET = 0.008  # s of CPU per frame for the integrator
 
 
-def _default_camera(world: World) -> OrbitCamera:
-    """Camera on the first star or planet, 4 radii out. Task 7 moves this to app/commands.py."""
-    body = next((b for b in world.bodies if b.kind in (BodyKind.STAR, BodyKind.PLANET)), None)
-    if body is None:
-        return OrbitCamera()
-    return OrbitCamera(
-        target_id=body.id, distance=4.0 * body.radius, min_distance=1.05 * body.radius
-    )
-
-
-def _docking_params(viewport_gui, panel_gui) -> hello_imgui.DockingParams:
+def _docking_params(state: AppState, viewport_gui) -> hello_imgui.DockingParams:
     params = hello_imgui.DockingParams()
     params.docking_splits = [
         hello_imgui.DockingSplit("MainDockSpace", "BottomSpace", imgui.Dir.down, 0.20),
@@ -43,14 +35,15 @@ def _docking_params(viewport_gui, panel_gui) -> hello_imgui.DockingParams:
         w.label = label
         w.dock_space_name = dock
         w.gui_function = gui
+        w.can_be_closed = False  # there is no View menu to reopen a closed panel
         return w
 
     params.dockable_windows = [
         window("Viewport", "MainDockSpace", viewport_gui),
-        window("Bodies", "LeftSpace", lambda: panel_gui("Bodies")),
-        window("Inspector", "RightSpace", lambda: panel_gui("Inspector")),
-        window("Time", "BottomSpace", lambda: panel_gui("Time")),
-        window("Events", "BottomSpace", lambda: panel_gui("Events")),
+        window("Bodies", "LeftSpace", lambda: panels.bodies_panel(state)),
+        window("Inspector", "RightSpace", lambda: panels.inspector_panel(state)),
+        window("Time", "BottomSpace", lambda: panels.time_panel(state)),
+        window("Events", "BottomSpace", lambda: panels.events_panel(state)),
     ]
     return params
 
@@ -61,32 +54,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--frames", type=int, default=None, help="exit after N frames")
     args = parser.parse_args(argv)
 
-    scenario: Scenario = load_scenario(args.scenario)
-    sim = scenario.simulation
-    sim.time_warp = DEFAULT_TIME_WARP
-    camera = _default_camera(sim.world)
-    options = RenderOptions()
-    trails = Trails()  # Task 6 moves this into AppState
+    path = Path(args.scenario)
+    state = AppState(load_scenario(path), path, OrbitCamera(), RenderOptions(), Trails())
+    state.scenario.simulation.time_warp = INITIAL_TIME_WARP
+    commands.focus_default(state)
     gl: dict = {}
     frame = {"n": 0}
 
     def post_init() -> None:
-        gl["renderer"] = Renderer(moderngl.create_context())
-
-    def viewport_gui() -> None:
-        avail = imgui.get_content_region_avail()
-        w, h = int(avail.x), int(avail.y)
-        if w < 1 or h < 1:
-            return
-        tex = gl["renderer"].render(sim.world, camera, w, h, options, None, trails)
-        imgui.image(imgui.ImTextureRef(tex.glo), (w, h), uv0=(0, 1), uv1=(1, 0))
-
-    def panel_gui(name: str) -> None:
-        imgui.text(name if name != "Bodies" else f"{name}: {scenario.name}")
+        gl["viewport"] = Viewport(Renderer(moderngl.create_context()))
 
     def per_frame() -> None:
+        sim = state.scenario.simulation
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
-        trails.record(sim.world)
+        state.trails.record(sim.world)
+        commands.sync_after_world_change(state)
         frame["n"] += 1
         if args.frames is not None and frame["n"] >= args.frames:
             hello_imgui.get_runner_params().app_shall_exit = True
@@ -98,9 +80,12 @@ def main(argv: list[str] | None = None) -> int:
         hello_imgui.DefaultImGuiWindowType.provide_full_screen_dock_space
     )
     params.imgui_window_params.enable_viewports = False
-    params.docking_params = _docking_params(viewport_gui, panel_gui)
+    params.imgui_window_params.show_status_bar = True
+    params.imgui_window_params.remember_status_bar_settings = False
+    params.docking_params = _docking_params(state, lambda: gl["viewport"].show(state))
     params.callbacks.post_init = post_init
     params.callbacks.show_gui = per_frame
+    params.callbacks.show_status = lambda: panels.status_bar(state)
 
     gl_opts = params.renderer_backend_options.open_gl_options
     gl_opts.major_version = 3
