@@ -333,6 +333,7 @@ def request_settings(state: AppState) -> None:
         max_dt=f"{sim.max_dt:g}",
         substeps=sim.max_substeps,
         start_paused=state.scenario.start_paused,
+        pause_before_burn=sim.pause_before_burn,
         error="",
     )
 
@@ -345,7 +346,12 @@ def _apply_settings_draft(state: AppState) -> bool:
         return False
     try:
         session.apply_settings(
-            state, _settings["name"], max_dt, _settings["substeps"], _settings["start_paused"]
+            state,
+            _settings["name"],
+            max_dt,
+            _settings["substeps"],
+            _settings["start_paused"],
+            _settings["pause_before_burn"],
         )
     except ValueError as err:
         _settings["error"] = str(err)
@@ -367,6 +373,9 @@ def draw_settings_dialog(state: AppState) -> None:
         imgui.set_tooltip("Longest integrator step, e.g. 10 s or 1 min")
     _, _settings["substeps"] = imgui.input_int("Max substeps", _settings["substeps"])
     _, _settings["start_paused"] = imgui.checkbox("Start paused", _settings["start_paused"])
+    _, _settings["pause_before_burn"] = imgui.checkbox(
+        "Pause before each burn", _settings["pause_before_burn"]
+    )
     if _settings["error"]:
         imgui.text_colored(ERROR_COLOR, _settings["error"])
     if imgui.button("OK") and _apply_settings_draft(state):
