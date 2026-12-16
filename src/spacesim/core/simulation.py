@@ -4,7 +4,8 @@ import time
 
 import numpy as np
 
-from spacesim.core.collisions import CollisionEvent, resolve_collisions
+from spacesim.core.collisions import resolve_collisions
+from spacesim.core.events import Event
 from spacesim.core.integrators import leapfrog
 from spacesim.core.units import G
 from spacesim.core.world import World
@@ -48,7 +49,7 @@ class Simulation:
         self.eta = eta  # substep <= eta * encounter timescale: resolves close flybys
         self.time_warp: float = 1.0
         self.paused: bool = False
-        self.events: list[CollisionEvent] = []
+        self.events: list[Event] = []
         self.warp_limited: bool = False
         self.effective_warp: float = 0.0
 

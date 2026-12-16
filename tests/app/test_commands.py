@@ -376,3 +376,11 @@ def test_set_warp_index_clamps_out_of_range(state):
     assert sim.time_warp == commands.WARP_STEPS[0]
     commands.set_warp_index(state, 3)
     assert sim.time_warp == commands.WARP_STEPS[3]
+
+
+def test_event_text_uses_event_text():
+    from spacesim.core.collisions import CollisionEvent
+    from spacesim.core.events import Notice
+
+    assert commands.event_text(CollisionEvent(1.0, 1, 2, "A", "B")) == "B collided with A"
+    assert commands.event_text(Notice(2.0, "hello")) == "hello"

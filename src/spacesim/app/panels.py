@@ -380,7 +380,7 @@ def draw_settings_dialog(state: AppState) -> None:
 def events_panel(state: AppState) -> None:
     events = state.scenario.simulation.events
     if not events:
-        imgui.text_disabled("No collisions yet.")
+        imgui.text_disabled("No events yet.")
         return
     imgui.begin_child("events_scroll")
     at_bottom = imgui.get_scroll_y() >= imgui.get_scroll_max_y()

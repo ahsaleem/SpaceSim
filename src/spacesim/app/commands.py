@@ -11,6 +11,7 @@ from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.collisions import CollisionEvent
+from spacesim.core.events import Event
 from spacesim.core.kepler import OrbitalElements, elements_to_state, state_to_elements
 from spacesim.core.scenario import ScenarioError, load_scenario, save_scenario
 from spacesim.core.units import G
@@ -243,8 +244,8 @@ def save_scenario_as(state: AppState, path: Path) -> None:
     state.status = f"Saved {path.name}"
 
 
-def event_text(event: CollisionEvent) -> str:
-    return f"{event.absorbed_name} collided with {event.absorber_name}"
+def event_text(event: Event) -> str:
+    return event.text
 
 
 def remove_body(state: AppState, body_id: int) -> None:
@@ -274,7 +275,7 @@ def sync_after_world_change(state: AppState) -> None:
     target = state.camera.target_id
     if target is not None and target not in live:
         for event in new_events:  # follow the target through (possibly chained) absorptions
-            if event.absorbed_id == target:
+            if isinstance(event, CollisionEvent) and event.absorbed_id == target:
                 target = event.absorber_id
         if target in live:
             focus(state, target)
