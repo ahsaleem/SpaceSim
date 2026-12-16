@@ -51,9 +51,9 @@ def select_lights(
 ) -> list[Light]:
     """The lights to shade with. `camera_dir` points from the eye toward the target."""
     tint = np.asarray(options.light_color, dtype=float) * options.light_intensity
-    if options.light_mode is LightMode.HEADLIGHT:
+    if options.light_mode == LightMode.HEADLIGHT:
         return [_directional(-np.asarray(camera_dir, dtype=float), tint)]
-    if options.light_mode is LightMode.FIXED:
+    if options.light_mode == LightMode.FIXED:
         return [_directional(options.fixed_direction, tint)]
 
     emitters = [

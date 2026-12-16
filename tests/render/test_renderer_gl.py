@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
 
+from spacesim.render.lighting import LightMode
+
 moderngl = pytest.importorskip("moderngl")
 pytestmark = pytest.mark.gl
 
@@ -115,18 +117,51 @@ def test_ghost_draws_and_missing_parent_is_skipped(ctx, sun_earth_moon_iss):
     assert count(Ghost(9999, el)) == 0
 
 
-def test_intensity_brightens_lit_planet(ctx):
-    from spacesim.core.scenario import load_scenario
+def _block_mean(ctx, world, cam, options) -> float:
+    from spacesim.render.renderer import Renderer
+
+    tex = Renderer(ctx).render(world, cam, 64, 64, options, None)
+    px = np.frombuffer(tex.read(), dtype=np.uint8).reshape(64, 64, -1)
+    return float(px[24:40, 24:40, :3].mean())
+
+
+def _grey_planet(emits_light: bool):
+    from spacesim.core.bodies import Body
+    from spacesim.core.world import World
     from spacesim.render.camera import OrbitCamera
-    from spacesim.render.renderer import Renderer, RenderOptions
 
-    w = load_scenario("scenarios/earth_moon.toml").simulation.world
-    cam = OrbitCamera(target_id=w.find("Earth").id, distance=3e7)
-    r = Renderer(ctx)
+    w = World()
+    p = Body("P", "planet", 6e24, 6.4e6, color=(0.6, 0.6, 0.6), emits_light=emits_light)
+    w.add(p, [0, 0, 0], [0, 0, 0])
+    return w, OrbitCamera(target_id=p.id, distance=3e7)
 
-    def centre_sum(intensity: float) -> int:
-        tex = r.render(w, cam, 64, 64, RenderOptions(light_intensity=intensity), None)
-        px = np.frombuffer(tex.read(), dtype=np.uint8).reshape(64, 64, -1)
-        return int(px[32, 32, :3].sum())
 
-    assert centre_sum(3.0) > centre_sum(0.5)
+def test_intensity_brightens_lit_planet(ctx):
+    from spacesim.render.renderer import RenderOptions
+
+    w, cam = _grey_planet(False)
+    toward_eye = tuple(cam.eye_offset())
+    means = [
+        _block_mean(
+            ctx, w, cam, RenderOptions(light_mode=LightMode.FIXED, fixed_direction=toward_eye, light_intensity=i)
+        )
+        for i in (0.5, 1.0, 3.0)
+    ]
+    assert means[0] < means[1] < means[2]
+    assert means[2] > 1.2 * means[1]  # keeps brightening past 100 %, not capped near it
+
+
+def test_emitting_planet_is_bright_on_every_side_and_normal_planet_is_not(ctx):
+    from spacesim.render.renderer import RenderOptions
+
+    def sides(emits: bool) -> tuple[float, float]:
+        w, cam = _grey_planet(emits)
+        eye = cam.eye_offset()
+        near = RenderOptions(light_mode=LightMode.FIXED, fixed_direction=tuple(eye))
+        far = RenderOptions(light_mode=LightMode.FIXED, fixed_direction=tuple(-eye))
+        return _block_mean(ctx, w, cam, near), _block_mean(ctx, w, cam, far)
+
+    near, far = sides(True)
+    assert far == pytest.approx(near) and far > 40
+    near, far = sides(False)
+    assert far < 0.3 * near

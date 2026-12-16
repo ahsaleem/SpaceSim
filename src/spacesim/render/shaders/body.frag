@@ -39,7 +39,7 @@ void main() {
             ndl_max = max(ndl_max, ndl);
             diffuse += u_light_colors[i] * max(ndl, 0.0);
         }
-        col = base * (vec3(u_ambient) + min(diffuse, vec3(1.0)));
+        col = base * (vec3(u_ambient) + diffuse);  // no cap: the framebuffer saturates
         if (u_has_night) {
             // == smoothstep(0.0, -0.2, ndl_max); GLSL leaves reversed edges undefined.
             float night = 1.0 - smoothstep(-0.2, 0.0, ndl_max);
