@@ -1,0 +1,79 @@
+"""Rocket-equation helpers, manoeuvre nodes and the burn frame. Imports no other core module."""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+G0 = 9.80665  # m/s^2, standard gravity
+
+
+@dataclass
+class Engine:
+    isp: float  # s
+    propellant: float  # kg
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.isp) and self.isp > 0):
+            raise ValueError(f"engine: isp must be finite and > 0, got {self.isp}")
+        if not (math.isfinite(self.propellant) and self.propellant >= 0):
+            raise ValueError(f"engine: propellant must be finite and >= 0, got {self.propellant}")
+
+
+@dataclass(frozen=True)
+class Maneuver:
+    time: float  # s
+    prograde: float = 0.0  # m/s
+    normal: float = 0.0  # m/s
+    radial: float = 0.0  # m/s
+
+    def __post_init__(self) -> None:
+        for name in ("time", "prograde", "normal", "radial"):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"maneuver: {name} must be finite, got {getattr(self, name)}")
+
+    @property
+    def dv(self) -> float:
+        return math.sqrt(self.prograde**2 + self.normal**2 + self.radial**2)
+
+
+def delta_v_remaining(mass: float, engine: Engine | None) -> float:
+    if engine is None or engine.propellant <= 0:
+        return 0.0
+    return engine.isp * G0 * math.log(mass / (mass - engine.propellant))
+
+
+def mass_after(mass: float, isp: float, dv: float) -> float:
+    return mass * math.exp(-dv / (isp * G0))
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.linalg.norm(v)
+
+
+def burn_frame(r_rel: np.ndarray, v_rel: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Rows are (prograde, normal, radial) unit vectors; flag is True on a fallback."""
+    r = np.asarray(r_rel, dtype=float)
+    v = np.asarray(v_rel, dtype=float)
+    rn = np.linalg.norm(r)
+    vn = np.linalg.norm(v)
+    degenerate = False
+    if vn < 1e-6:
+        degenerate = True
+        prograde = _unit(r) if rn > 0 else np.array([1.0, 0.0, 0.0])
+        h = np.cross(r, np.array([0.0, 0.0, 1.0]))
+        if np.linalg.norm(h) < 1e-9 * max(rn, 1e-300):
+            h = np.cross(r, np.array([1.0, 0.0, 0.0]))
+        # make the normal perpendicular to prograde (prograde is r-hat here)
+        normal = _unit(h)
+    else:
+        prograde = v / vn
+        h = np.cross(r, v)
+        if np.linalg.norm(h) < 1e-9 * rn * vn:
+            degenerate = True
+            h = np.cross(r, np.array([0.0, 0.0, 1.0]))
+            if np.linalg.norm(h) < 1e-9 * max(rn, 1e-300):
+                h = np.cross(r, np.array([1.0, 0.0, 0.0]))
+        normal = _unit(h)
+    radial = np.cross(prograde, normal)
+    return np.vstack([prograde, normal, radial]), degenerate
