@@ -209,3 +209,14 @@ def test_central_from_text_reads_units_and_validates():
     for bad in (("", "1", "1", "0"), ("X", "0", "1", "0"), ("X", "1", "-1", "0"), ("X", "1", "1", "-3")):
         with pytest.raises(ValueError):
             central_from_text(bad[0], bad[1], "kg", bad[2], "m", bad[3], None)
+
+
+def test_non_finite_amounts_give_readable_errors():
+    from spacesim.app.add_body import MASS_UNITS, central_from_text, parse_amount
+
+    with pytest.raises(ValueError, match="finite"):
+        central_from_text("X", "1", "kg", "1", "m", "nan", None)
+    with pytest.raises(ValueError, match="finite"):
+        central_from_text("X", "inf", "kg", "1", "m", "0", None)
+    with pytest.raises(ValueError, match="finite"):
+        parse_amount("nan", MASS_UNITS, "kg", "kg")

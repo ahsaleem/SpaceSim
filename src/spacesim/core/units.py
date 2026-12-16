@@ -53,7 +53,17 @@ def _lookup(unit: str) -> tuple[str, float]:
 
 
 def parse_quantity(value: float | str, default_unit: str) -> float:
-    """Convert a number (read in ``default_unit``) or a "<number> <unit>" string to SI."""
+    """Convert a number (read in ``default_unit``) or a "<number> <unit>" string to SI.
+
+    Raises ValueError for unparsable input and for NaN or infinite results.
+    """
+    result = _parse_quantity(value, default_unit)
+    if not math.isfinite(result):
+        raise ValueError(f"{value!r} must be a finite number")
+    return result
+
+
+def _parse_quantity(value: float | str, default_unit: str) -> float:
     dimension, default_factor = _lookup(default_unit)
     if isinstance(value, (int, float)):
         return float(value) * default_factor

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -139,9 +140,12 @@ def parse_amount(text: str, units: dict[str, float], unit: str, si_unit: str) ->
     """SI value of `text`: a bare number is read in `unit` (a key of `units`), else a quantity
     with its own unit ("5 km"). Raises ValueError."""
     try:
-        return float(text) * units[unit]
+        number = float(text)
     except ValueError:
         return parse_quantity(text, si_unit)
+    if not math.isfinite(number):
+        raise ValueError(f"{text!r} must be a finite number")
+    return number * units[unit]
 
 
 @dataclass

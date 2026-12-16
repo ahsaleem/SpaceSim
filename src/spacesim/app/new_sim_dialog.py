@@ -91,9 +91,10 @@ def draw_new(state: AppState) -> None:
         _, _dlg["day"] = imgui.input_text("Day length (h; 0 = no spin)", _dlg["day"])
         if imgui.is_item_hovered():
             imgui.set_tooltip("Hours, or with a unit such as 1 d or 3600 s")
-        _dlg["texture"], message = texture_picker(_dlg["texture"])
-        if message:
-            _dlg["error"] = message
+        texture, message = texture_picker(_dlg["texture"])
+        if message or texture != _dlg["texture"]:
+            _dlg["error"] = message  # a new pick clears the old texture error
+        _dlg["texture"] = texture
     if _dlg["error"]:
         imgui.text_colored(ERROR_COLOR, _dlg["error"])
     if imgui.button("Create") and _create(state):

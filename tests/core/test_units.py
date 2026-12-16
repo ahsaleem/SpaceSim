@@ -34,3 +34,10 @@ def test_velocity_units():
     assert parse_quantity("7 m/s", "km/s") == 7.0
     with pytest.raises(ValueError):
         parse_quantity("5 km", "km/s")
+
+
+@pytest.mark.parametrize("text", ["nan h", "inf h", "-inf km", "nan", "1e999 m"])
+def test_non_finite_quantities_are_rejected(text):
+    unit = "km" if "km" in text or "m" in text else "h"
+    with pytest.raises(ValueError, match="finite"):
+        parse_quantity(text, unit)
