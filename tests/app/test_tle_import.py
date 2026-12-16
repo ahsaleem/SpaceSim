@@ -225,3 +225,95 @@ def test_default_parent_prefers_earth_then_planet_then_none():
     assert default_parent(w) == mars
     earth = w.add(Body("Earth", "planet", 6e24, 6e6), [2e11, 0, 0], [0, 0, 0])
     assert default_parent(w) == earth
+
+
+def test_overflow_leaves_epoch_and_dirty_untouched():
+    s = _state()
+    world = s.scenario.simulation.world
+    world.time = 1e17  # seconds: epoch subtraction leaves the calendar
+    report = import_records(s, _iss(), world.find("Earth").id)
+    assert report.added == [] and len(report.errors) == 1
+    assert "calendar" in report.errors[0]
+    assert s.scenario.epoch is None and not s.dirty and not report.epoch_set
+
+
+def test_overflow_with_existing_epoch_is_an_error():
+    s = _state()
+    s.scenario.epoch = datetime(2008, 9, 20, tzinfo=UTC)
+    s.scenario.simulation.world.time = 1e17
+    report = import_records(s, _iss(), s.scenario.simulation.world.find("Earth").id)
+    assert report.added == [] and report.errors and not s.dirty
+
+
+def test_parse_norad_id_validation():
+    from spacesim.app.tle_import import parse_norad_id
+
+    assert parse_norad_id(" 25544 ") == 25544
+    assert parse_norad_id("9" * 5000) is None
+    assert parse_norad_id("1234567890") is None
+    assert parse_norad_id("") is None and parse_norad_id("12a") is None
+    assert parse_norad_id("\u0663") is None  # non-ASCII digit
+
+
+def test_debounce_waits_then_parses():
+    from spacesim.app.tle_import import PARSE_DEBOUNCE, ParseState
+
+    p = ParseState()
+    assert p.update("abc", 10.0) is None
+    assert p.update("abc", 10.0 + PARSE_DEBOUNCE - 0.05) is None
+    assert p.update("abc", 10.0 + PARSE_DEBOUNCE) is not None
+    assert p.update("abc", 11.0) is None  # already started for this text
+    assert p.busy
+
+
+def test_debounce_restarts_on_each_edit():
+    from spacesim.app.tle_import import ParseState
+
+    p = ParseState()
+    p.update("a", 0.0)
+    p.update("ab", 0.25)
+    assert p.update("ab", 0.4) is None  # 0.15 s since the last edit
+    assert p.update("ab", 0.56) is not None
+
+
+def test_immediate_parse_skips_debounce():
+    from spacesim.app.tle_import import ParseState
+
+    assert ParseState().update("file text", 0.0, immediate=True) is not None
+
+
+def test_stale_parse_result_is_ignored():
+    from spacesim.app.tle_import import ParseState
+
+    p = ParseState()
+    gen = p.update("old", 0.0, immediate=True)
+    p.update("new", 1.0)  # the text changed while the worker ran
+    assert not p.accept(gen, "old", _iss(), [])
+    assert p.busy and p.result() == ([], [])
+    gen2 = p.update("new", 2.0)
+    assert p.accept(gen2, "new", _iss(), ["x"])
+    assert not p.busy and p.result()[1] == ["x"]
+
+
+def test_real_worker_result_is_accepted():
+    import threading
+
+    from spacesim.app.tle_import import ParseState
+
+    p = ParseState()
+    gen = p.update(ISS, 0.0, immediate=True)
+    out = []
+    t = threading.Thread(target=lambda: out.append(parse_tle_text(ISS)), daemon=True)
+    t.start()
+    t.join(timeout=10)
+    assert not t.is_alive()
+    assert p.accept(gen, ISS, *out[0])
+    assert len(p.result()[0]) == 1
+
+
+def test_stale_fetch_generation_is_ignored():
+    from spacesim.app.tle_import import fetch_outcome
+
+    assert fetch_outcome((3, "ok", "text"), 3) == ("ok", "text")
+    assert fetch_outcome((2, "ok", "text"), 3) is None
+    assert fetch_outcome(None, 3) is None

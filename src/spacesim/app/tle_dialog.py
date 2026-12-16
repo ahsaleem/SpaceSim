@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 from imgui_bundle import imgui
@@ -13,7 +14,7 @@ from spacesim.app.state import AppState
 from spacesim.app.tle_import import CELESTRAK_GROUPS, MAX_IMPORT, FetchError
 from spacesim.app.widgets import ERROR_COLOR
 from spacesim.core.bodies import BodyKind
-from spacesim.core.tle import TleRecord, parse_tle_text
+from spacesim.core.tle import parse_tle_text
 
 POPUP = "Import satellites (TLE)"
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -26,6 +27,7 @@ _generation = 0  # bumped on every open: a fetch from an earlier open is stale
 # (generation, "ok" | "error", text or message), replaced whole by the fetch thread
 _fetch_result: tuple[int, str, str] | None = None
 _fetching = False
+_parse_result: tuple | None = None  # (ParseState, generation, text, records, errors)
 
 
 def request_open() -> None:
@@ -59,9 +61,10 @@ def _take_fetch_result() -> None:
     if result is None:
         return
     _fetch_result = None
-    generation, kind, payload = result
-    if generation != _generation:
+    outcome = tle_import.fetch_outcome(result, _generation)
+    if outcome is None:
         return
+    kind, payload = outcome
     if kind == "ok":
         _dlg["fetched"], _dlg["fetch_message"] = payload, ""
     else:
@@ -94,18 +97,33 @@ def _open(state: AppState) -> None:
         by_group=False,
         tab=0,
         parent_row=ids.index(parent) if parent in ids else 0,
-        parse_key=None,
-        parsed=([], []),
+        parser=tle_import.ParseState(),
     )
     imgui.open_popup(POPUP)
 
 
-def _parse(text: str) -> tuple[list[TleRecord], list[str]]:
-    """parse_tle_text, cached on the text so an unchanged field is not re-parsed per frame."""
-    if _dlg["parse_key"] != text:
-        _dlg["parse_key"] = text
-        _dlg["parsed"] = parse_tle_text(text)
-    return _dlg["parsed"]
+def _start_parse(parser: tle_import.ParseState, generation: int, text: str) -> None:
+    """Parse on a daemon thread; the result lands in _parse_result in one assignment."""
+
+    def work() -> None:
+        global _parse_result
+        records, errors = parse_tle_text(text)
+        _parse_result = (parser, generation, text, records, errors)
+
+    threading.Thread(target=work, name="tle-parse", daemon=True).start()
+
+
+def _poll_parse(text: str) -> None:
+    """Take a finished parse and start one when the debounce allows."""
+    global _parse_result
+    parser: tle_import.ParseState = _dlg["parser"]
+    done = _parse_result
+    if done is not None and done[0] is parser:
+        _parse_result = None
+        parser.accept(*done[1:])
+    generation = parser.update(text, time.perf_counter(), immediate=_dlg["tab"] != 0 or not text)
+    if generation is not None:
+        _start_parse(parser, generation, text)
 
 
 def _read_file(path: Path) -> None:
@@ -148,10 +166,10 @@ def _celestrak_tab() -> str:
     url, problem = None, ""
     if _dlg["by_group"]:
         url = tle_import.celestrak_url(group=CELESTRAK_GROUPS[groups[_dlg["group"]]])
-    elif _dlg["norad"].strip().isascii() and _dlg["norad"].strip().isdigit():
-        url = tle_import.celestrak_url(norad_id=int(_dlg["norad"]))
+    elif (norad := tle_import.parse_norad_id(_dlg["norad"])) is not None:
+        url = tle_import.celestrak_url(norad_id=norad)
     else:
-        problem = "The NORAD ID must be a whole number"
+        problem = "NORAD ID must be a number"
     imgui.begin_disabled(_fetching or url is None)
     if imgui.button("Fetch") and url is not None:
         _dlg["fetched"], _dlg["fetch_message"] = "", ""
@@ -196,9 +214,14 @@ def draw(state: AppState) -> None:
         return
     _take_fetch_result()
     _draw_tabs()
-    records, errors = _parse(_source_text())
+    _poll_parse(_source_text())
+    parser: tle_import.ParseState = _dlg["parser"]
+    records, errors = parser.result()
     imgui.separator()
-    imgui.text(f"{len(records)} satellites ready, {len(errors)} problems")
+    if parser.busy:
+        imgui.text("Checking...")
+    else:
+        imgui.text(f"{len(records)} satellites ready, {len(errors)} problems")
     for line in errors[:SHOWN_PROBLEMS]:
         imgui.text_colored(ERROR_COLOR, line)
     if len(errors) > SHOWN_PROBLEMS:
@@ -220,8 +243,8 @@ def draw(state: AppState) -> None:
             "This scenario has no date yet. Importing sets it so that now is the first "
             "satellite's TLE epoch."
         )
-    imgui.begin_disabled(not records or not planets)
-    if imgui.button("Import") and planets:
+    imgui.begin_disabled(parser.busy or not records or not planets)
+    if imgui.button("Import") and planets and not parser.busy:
         parent_id = planets[min(_dlg["parent_row"], len(planets) - 1)][0]
         report = tle_import.import_records(state, records, parent_id)
         state.status = _summary(report)

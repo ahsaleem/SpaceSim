@@ -77,13 +77,17 @@ def import_records(state: AppState, records: list[TleRecord], parent_id: int) ->
     scenario = state.scenario
     world = scenario.simulation.world
     parent_row = world.index_of(parent_id)
-    if scenario.epoch is None:
-        scenario.epoch = tle_epoch(records[0]) - timedelta(seconds=world.time)
-        report.epoch_set = True
+    epoch = scenario.epoch
     try:
-        when = scenario.epoch + timedelta(seconds=world.time)
-    except OverflowError:
-        report.errors.append("The simulation time is outside the range of dates")
+        if epoch is None:
+            epoch = tle_epoch(records[0]) - timedelta(seconds=world.time)
+        when = epoch + timedelta(seconds=world.time)
+    except (OverflowError, ValueError) as err:  # TleError is a ValueError
+        report.errors.append(
+            "The simulation time is outside the range of calendar dates"
+            if isinstance(err, OverflowError) or "range" in str(err)
+            else str(err)
+        )
         return report
     ecliptic = scenario.frame == "ecliptic"
     defaults = KIND_DEFAULTS[BodyKind.SATELLITE]
@@ -111,6 +115,11 @@ def import_records(state: AppState, records: list[TleRecord], parent_id: int) ->
         )  # fmt: skip
         pos.append(parent_pos + r)
         vel.append(parent_vel + v)
+    if not bodies:
+        return report
+    if scenario.epoch is None:
+        scenario.epoch = epoch
+        report.epoch_set = True
     report.added = world.add_many(bodies, pos, vel)
     state.mark_dirty()
     return report
@@ -129,3 +138,61 @@ def unique_name_in(taken: set[str], base: str, counters: dict[str, int] | None =
         n += 1
     counters[base] = n
     return f"{base} {n}"
+
+
+NORAD_MAX_DIGITS = 9
+PARSE_DEBOUNCE = 0.3  # s of real time a pasted text must stay unchanged before it is parsed
+
+
+def parse_norad_id(text: str) -> int | None:
+    """The NORAD ID in `text`, or None unless it is 1 to 9 ASCII digits."""
+    text = text.strip()
+    if 0 < len(text) <= NORAD_MAX_DIGITS and text.isascii() and text.isdigit():
+        return int(text)
+    return None
+
+
+def fetch_outcome(result: tuple[int, str, str] | None, current: int) -> tuple[str, str] | None:
+    """(kind, payload) of a finished fetch, or None when absent or from an earlier dialog open."""
+    if result is None or result[0] != current:
+        return None
+    return result[1], result[2]
+
+
+class ParseState:
+    """Debounce and staleness bookkeeping for off-thread parsing. Pure: `now` is passed in."""
+
+    def __init__(self) -> None:
+        self.generation = 0
+        self.target: str | None = None  # the text whose parse is wanted
+        self.started: str | None = None  # the text a worker was last started for
+        self.changed_at = 0.0
+        self.done: tuple[str, list[TleRecord], list[str]] | None = None
+
+    def update(self, text: str, now: float, immediate: bool = False) -> int | None:
+        """Note the current text. Returns a generation when a parse should start now."""
+        if text != self.target:
+            self.target = text
+            self.generation += 1
+            self.changed_at = now
+        if text != self.started and (immediate or now - self.changed_at >= PARSE_DEBOUNCE):
+            self.started = text
+            return self.generation
+        return None
+
+    def accept(self, generation: int, text: str, records: list[TleRecord], errors: list[str]) -> bool:
+        """Store a worker's result unless the text changed since it started."""
+        if generation != self.generation or text != self.target:
+            return False
+        self.done = (text, records, errors)
+        return True
+
+    @property
+    def busy(self) -> bool:
+        return self.done is None or self.done[0] != self.target
+
+    def result(self) -> tuple[list[TleRecord], list[str]]:
+        """Records and errors for the target text (empty while still checking)."""
+        if self.done is None or self.done[0] != self.target:
+            return [], []
+        return self.done[1], self.done[2]
