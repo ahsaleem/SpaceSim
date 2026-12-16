@@ -86,6 +86,6 @@ Each phase gets its own plan file in `docs/superpowers/plans/`.
 |---|---|---|
 | **1. Core engine** | Headless N-body engine, Kepler maths, scenarios, CLI. Fully tested. | `2026-12-16-phase1-core-engine.md` |
 | **2. Viewer** | imgui-bundle + ModernGL app: textured planets, orbits, trails, picking, inspector, time controls, add/remove bodies, save/load. Feature parity with v1, then delete `legacy/`. | `2026-12-16-phase2-viewer.md` |
-| 3. Spaceflight | Propulsion: impulsive burns, maneuver nodes with predicted-trajectory preview, delta-v budget. TLE import (`[tle]` extra) into an Earth scenario. | later |
+| 3. Friendly controls + Spaceflight | **3A Friendly controls** (orbit editor with 2D preview, Add body kinds, Bodies menu, focus, time toolbar, lighting; plan `2026-12-16-phase3a-friendly-controls.md`) / **3B Spaceflight**:  Propulsion: impulsive burns, maneuver nodes with predicted-trajectory preview, delta-v budget. TLE import (`[tle]` extra) into an Earth scenario. | later |
 | 4. Celestial zoo | Asteroid belts (procedural, instanced, thousands of particles), planetary rings, comets with tails, black holes with a gravitational-lensing post-process shader and accretion disk, binary stars. | later |
-| 5. Polish | Atmosphere scattering shader, bloom, skybox, screenshots and video capture, in-app scenario editor, J2 oblateness perturbation, optional numba / Barnes–Hut once N_massive > 2,000. | later |
+| 5. Polish | Drag orbits and manoeuvre nodes directly in the 3D view. Atmosphere scattering shader, bloom, skybox, screenshots and video capture, in-app scenario editor, J2 oblateness perturbation, optional numba / Barnes–Hut once N_massive > 2,000. | later |

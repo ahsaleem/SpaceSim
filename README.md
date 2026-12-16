@@ -29,18 +29,62 @@ OpenGL 3.3. Add `--frames 300` to have it exit by itself after 300 frames.
 | `Space` | Pause / resume |
 | `.` and `,` | Faster / slower time warp |
 | `F` | Focus the selected body |
-| `Delete` | Remove the selected body |
-| `Ctrl+S` / `Ctrl+O` | Save / open a scenario |
+| `Home` | Return to the default focus |
+| `Delete` | Remove the selected body (asks first) |
+| `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | New / open / save a scenario |
+| `Ctrl+A` | Add a body |
+| `Ctrl+R` | Reset to start |
 
-The keys work while the viewport or its window is focused. The Bodies panel (left) is a tree of who
-orbits whom: click to select, double-click to focus. The Inspector (right) shows the selected body's
-mass, radius and orbit. Edit the orbit fields and press Apply to change it.
+The keys work while the viewport or its window is focused. A time toolbar (play/pause, speed, date) runs
+along the top of the Viewport window, and a Focus drop-down in its corner picks what the camera follows.
+The Bodies panel (left) is a tree of who orbits whom: click to select, double-click to focus,
+right-click for Focus / Edit / Add body here / Remove. The Inspector (right) shows the selected body's
+mass, radius and orbit in friendly units.
+
+### Editing an orbit
+
+Press **Edit orbit** in the Inspector (or Edit... in a body's menu). Each element has a typed field and
++/- buttons, and below them is a 2D preview of the orbit. Drag the periapsis or apoapsis marker, or
+drag the body around the ellipse; click empty canvas to set the eccentricity; use the mouse wheel to
+zoom the preview. While you edit, the new orbit shows as a dashed ghost in the 3D view. **Apply**
+ends the edit and moves the body (and its moons) to the new orbit; Cancel discards it.
+
+Every typed field accepts units (`400 km`, `0.3 AU`, `28.5 deg`), and a value that cannot be read
+gives a readable error instead of being ignored.
 
 ## Menus
 
-- **File:** Open... (`Ctrl+O`), Save (`Ctrl+S`), Save As..., Quit.
-- **Edit:** Add body... adds a satellite, moon or other body in orbit around the selected body.
-- **View:** toggle orbit lines, trails and exaggerated body sizes.
+- **File:** New... (`Ctrl+N`), Open... (`Ctrl+O`), Save (`Ctrl+S`), Save As..., Quit. New, Open and Quit
+  ask first if there are unsaved changes. Saving a bundled scenario acts as Save As.
+- **Bodies:** the body hierarchy as submenus (Focus, Edit..., Remove... for each body), then Add body...
+  (`Ctrl+A`). Remove asks for confirmation and says what happens to the body's children.
+- **Simulation:** Play/Pause, Speed, Reset to start (`Ctrl+R`), Settings... (name, max step, max
+  substeps, start paused).
+- **View:** toggle orbit lines, trails and exaggerated body sizes; Lighting & display...
+
+### Add body
+
+Add body... opens a dialog. Pick a **kind** first and it fills in sensible defaults:
+
+| Kind | Mass | Radius | Default parent |
+|---|---|---|---|
+| Planet | 1 Earth mass | 1 Earth radius | the heaviest star |
+| Moon | 1 Moon mass | 1 Moon radius | the selected planet, else the first planet |
+| Satellite | 1000 kg | 5 m | the selected body, else the first planet |
+| Asteroid | 1e15 kg | 5 km | the heaviest star |
+| Star | 1 Sun mass | 1 Sun radius | none |
+| Black hole | 10 Sun masses | 0 (no surface) | none |
+
+The name is made unique for you ("Satellite 2"). Choose a parent and set its orbit with the orbit
+editor, or choose "None (place freely)" and type a position and velocity relative to the camera target.
+The new body is selected but the camera does not jump.
+
+### Lighting & display
+
+View > Lighting & display... is a dockable window: light intensity (30-500 %), light colour (2000 K,
+3000 K, 5500 K, 7000 K or a custom colour), ambient level, and the light source (stars, a camera
+headlight, or a fixed direction). Any body can glow and light the others: tick **Emits light** in its
+Inspector. These settings persist between runs in `spacesim_settings.toml` in the working directory.
 
 ## Headless CLI
 
@@ -78,6 +122,9 @@ Scenarios are TOML files in [`scenarios/`](scenarios/):
 ```toml
 name = "My system"
 max_dt = "10 s"            # largest integration step; smaller is more accurate
+epoch = "2000-01-01T12:00:00Z"   # optional: show calendar dates instead of elapsed time
+frame = "equatorial"       # optional: "equatorial" (default) or "ecliptic"
+start_paused = false       # optional: open with time paused
 
 [[body]]
 name = "Earth"
@@ -85,6 +132,7 @@ kind = "planet"            # star | planet | moon | satellite | asteroid | black
 mass = "1 Mearth"          # numbers are SI; strings may carry units
 radius = "6371 km"
 texture = "earth_day.jpg"  # looked up in assets/textures/
+# emits_light = true       # optional: this body glows and lights the others (stars always do)
 
 [[body]]
 name = "Moon"
@@ -140,9 +188,9 @@ physics can be tested in milliseconds without a window. See [CONTRIBUTING.md](CO
 
 ## Roadmap
 
-- **Phase 3:** spaceflight (burns and manoeuvres) and TLE/NORAD import (the `[tle]` extra is already
-  declared for it).
+- **Phase 3:** 3A friendly controls (done) and 3B spaceflight: burns, manoeuvres and TLE/NORAD import
+  (the `[tle]` extra is already declared for it).
 - **Phase 4:** asteroid belts, planetary rings and black-hole lensing.
-- **Phase 5:** polish.
+- **Phase 5:** polish, including dragging orbits and manoeuvre nodes directly in the 3D view.
 
 The full design is in [docs/superpowers/specs/2026-12-16-spacesim-v2-design.md](docs/superpowers/specs/2026-12-16-spacesim-v2-design.md).
