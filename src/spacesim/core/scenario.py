@@ -136,11 +136,18 @@ def loads_scenario(text: str) -> Scenario:
     _check_keys(data, _TOP_KEYS, "")
     if "name" not in data:
         raise ScenarioError("missing 'name'")
+    if not isinstance(data["name"], str):
+        raise ScenarioError("'name' must be a string")
+    entries = data.get("body", [])
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ScenarioError("'body' must be a list of [[body]] tables")
 
     raws: dict[str, dict] = {}
-    for raw in data.get("body", []):
+    for raw in entries:
         if "name" not in raw:
             raise ScenarioError("a [[body]] is missing 'name'")
+        if not isinstance(raw["name"], str):
+            raise ScenarioError("a [[body]] 'name' must be a string")
         if raw["name"] in raws:
             raise ScenarioError(f"body '{raw['name']}': duplicate name")
         _check_keys(raw, _BODY_KEYS, f"body '{raw['name']}': ")
@@ -192,7 +199,11 @@ def loads_scenario(text: str) -> Scenario:
 
 
 def load_scenario(path: str | Path) -> Scenario:
-    return loads_scenario(Path(path).read_text(encoding="utf-8"))
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise ScenarioError("not a UTF-8 text file") from None
+    return loads_scenario(text)
 
 
 def dumps_scenario(scenario: Scenario) -> str:

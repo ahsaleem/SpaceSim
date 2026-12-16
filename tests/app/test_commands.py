@@ -274,3 +274,11 @@ def test_light_parent_is_rejected(state):
     w(state).get(other).parent_id = iss
     with pytest.raises(ValueError, match="too light to orbit"):
         commands.apply_elements(state, other, OrbitalElements.from_a(1e5, 0.0))
+
+
+def test_open_binary_file_keeps_current_world(state, tmp_path):
+    bad = tmp_path / "pic.jpg"
+    bad.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x80\x81")
+    before = state.scenario
+    assert commands.open_scenario(state, bad) is False
+    assert state.scenario is before and "pic.jpg" in state.status

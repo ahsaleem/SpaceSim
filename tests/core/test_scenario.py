@@ -77,3 +77,26 @@ def test_every_bundled_scenario_runs(path):
 def test_zero_max_dt_is_a_scenario_error():  # review I5
     with pytest.raises(ScenarioError, match="max_dt"):
         loads_scenario('max_dt = "0 s"\n' + MINI)
+
+
+def test_binary_file_is_a_scenario_error(tmp_path):
+    p = tmp_path / "bin.png"
+    p.write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x80")
+    with pytest.raises(ScenarioError):
+        load_scenario(p)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'name = "x"\nbody = 5\n',
+        'name = "x"\nbody = [1]\n',
+        'name = "x"\n[[body]]\nname = ["a"]\n',
+        'name = "x"\n[[body]]\nname = "A"\nkind = "star"\nmass = 1\nradius = 1\ncolor = 5\n',
+        'name = "x"\n[[body]]\nname = "A"\nkind = "star"\nmass = 1\nradius = 1\norbit = 5\n',
+        'name = ["x"]\n',
+    ],
+)
+def test_wrong_shapes_are_scenario_errors(text):
+    with pytest.raises(ScenarioError):
+        loads_scenario(text)
