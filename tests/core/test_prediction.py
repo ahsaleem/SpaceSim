@@ -1,0 +1,214 @@
+import math
+import time
+
+import numpy as np
+import pytest
+
+from spacesim.core import prediction
+from spacesim.core.bodies import Body
+from spacesim.core.kepler import OrbitalElements, elements_to_state
+from spacesim.core.prediction import (
+    MarkerKind,
+    PredictedPath,
+    Predictor,
+)
+from spacesim.core.propulsion import Engine, Maneuver
+from spacesim.core.simulation import Simulation
+from spacesim.core.units import M_EARTH, M_MOON, R_EARTH, G
+from spacesim.core.world import World
+
+R0 = 7.0e6
+
+
+def earth_and_craft(r=R0, v=None, nodes=()):
+    w = World()
+    earth = w.add(Body("Earth", "planet", M_EARTH, R_EARTH), [0, 0, 0], [0, 0, 0])
+    if v is None:
+        v = [0.0, math.sqrt(G * M_EARTH / r), 0.0]
+    craft = w.add(
+        Body("Craft", "satellite", 1000.0, 1.0, parent_id=earth, engine=Engine(300, 400),
+             maneuvers=list(nodes)),
+        [r, 0, 0],
+        v,
+    )
+    return w, earth, craft
+
+
+def run_to_done(p: Predictor) -> PredictedPath:
+    for _ in range(1000):
+        if p.advance(10.0):
+            return p.path
+    raise AssertionError("prediction never finished")
+
+
+def test_prediction_matches_live_simulation():
+    w, earth, craft = earth_and_craft(nodes=[Maneuver(600.0, prograde=100.0)])
+    # max_dt above horizon / (cap / 2) (~0.9 s) and below eta-limited steps: both step 5 s
+    p = Predictor(Simulation(w, max_dt=5.0), craft)
+    assert p.sim.max_dt == 5.0
+    path = run_to_done(p)
+
+    live = Simulation(w.copy(), max_dt=5.0)
+    live.run_until(600.0 + 1800.0, 10**6)
+    lw = live.world
+    expected = lw.pos[lw.index_of(craft)] - lw.pos[lw.index_of(earth)]
+    k = path.times.index(2400.0)
+    assert np.allclose(path.offsets[k], expected, rtol=0, atol=1e3)
+
+    assert [m.kind for m in path.markers if m.kind is MarkerKind.NODE] == [MarkerKind.NODE]
+    node = next(m for m in path.markers if m.kind is MarkerKind.NODE)
+    assert node.time == 600.0
+    assert set(path.segment) == {0, 1}
+    # the node sample closes segment 0 and opens segment 1, so the drawn path has no gap
+    at_node = [s for t, s in zip(path.times, path.segment, strict=True) if t == 600.0]
+    assert at_node == [0, 1]
+
+
+def test_prediction_periapsis_apoapsis_markers():
+    a, e = 1.0e7, 0.3
+    mu = G * (M_EARTH + 1000.0)
+    r, v = elements_to_state(mu, OrbitalElements.from_a(a, e, nu=1.0))
+    w, _, craft = earth_and_craft()
+    w.pos[1], w.vel[1] = r, v
+    w.invalidate()
+    path = run_to_done(Predictor(Simulation(w), craft))
+
+    pe = [m for m in path.markers if m.kind is MarkerKind.PERIAPSIS]
+    ap = [m for m in path.markers if m.kind is MarkerKind.APOAPSIS]
+    assert pe and ap
+    for m in pe:
+        assert np.linalg.norm(m.offset) == pytest.approx(a * (1 - e), rel=1e-3)
+    for m in ap:
+        assert np.linalg.norm(m.offset) == pytest.approx(a * (1 + e), rel=1e-3)
+    assert all(m.kind in (MarkerKind.PERIAPSIS, MarkerKind.APOAPSIS) for m in path.markers)
+
+
+def test_circular_orbit_has_no_noise_apsis_markers():
+    w, _, craft = earth_and_craft()
+    path = run_to_done(Predictor(Simulation(w), craft))
+    assert len(path.markers) <= 4
+
+
+def test_prediction_records_burn_orbit():
+    w, _, craft = earth_and_craft()
+    sim = Simulation(w)
+    p = Predictor(sim, craft, extra=[Maneuver(w.time, prograde=500.0)])
+    path = run_to_done(p)
+
+    assert len(path.burns) == 1
+    rec = path.burns[0]
+    assert rec.time == 0.0 and rec.applied == pytest.approx(500.0) and not rec.cut_short
+    assert rec.primary_name == "Earth" and rec.primary_radius == R_EARTH
+    assert rec.periapsis == pytest.approx(R0, rel=1e-6)
+    assert rec.apoapsis is not None and rec.apoapsis > R0 * 1.1
+    assert path.markers[0].kind is MarkerKind.NODE and path.markers[0].time == 0.0
+    # the burn fired at the start sample, so segment 0 is that sample alone
+    assert path.segment[:2] == [0, 1] and set(path.segment[1:]) == {1}
+    assert w.get(craft).maneuvers == []  # the extra node went on the copy only
+
+
+def test_open_orbit_burn_record_has_no_apoapsis():
+    w, _, craft = earth_and_craft()
+    w.get(craft).engine = Engine(450, 900)
+    p = Predictor(Simulation(w), craft, extra=[Maneuver(0.0, prograde=3500.0)])
+    p.advance(0.01)
+    rec = p.path.burns[0]
+    assert rec.apoapsis is None and rec.periapsis == pytest.approx(R0, rel=1e-6)
+
+
+def test_prediction_ends_with_impact_marker():
+    w, _, craft = earth_and_craft(nodes=[Maneuver(300.0, prograde=-400.0)])
+    path = run_to_done(Predictor(Simulation(w), craft))
+
+    assert path.done
+    last = path.markers[-1]
+    assert last.kind is MarkerKind.IMPACT and last.body_name == "Earth"
+    assert last.time > 300.0 and last.time >= path.times[-1]
+    assert np.linalg.norm(last.offset) < R0
+
+
+def test_prediction_marks_moon_encounter():
+    w = World()
+    earth = w.add(Body("Earth", "planet", M_EARTH, R_EARTH), [0, 0, 0], [0, 0, 0])
+    d = 384_400e3
+    v_moon = math.sqrt(G * (M_EARTH + M_MOON) / d)
+    w.add(Body("Moon", "moon", M_MOON, 1.7374e6, parent_id=earth), [d, 0, 0], [0, v_moon, 0])
+    # 100,000 km short of the Moon (its SOI is ~66,000 km), closing at 2 km/s
+    craft = w.add(
+        Body("Craft", "satellite", 1000.0, 1.0, parent_id=earth),
+        [d - 1.0e8, 1.0e7, 0],
+        [2000.0, v_moon, 0],
+    )
+    p = Predictor(Simulation(w), craft)
+    assert p.path.reference_id == earth
+    for _ in range(2000):
+        if p.advance(0.05) or any(m.kind is MarkerKind.ENCOUNTER for m in p.path.markers):
+            break
+    enc = [m for m in p.path.markers if m.kind is MarkerKind.ENCOUNTER]
+    assert enc and enc[0].body_name == "Moon"
+    assert enc[0].time > 0.0
+
+
+def test_predictor_copy_excludes_other_test_particles():
+    w, _, craft = earth_and_craft()
+    w.add(Body("Moon", "moon", M_MOON, 1.7374e6, parent_id=0), [3.844e8, 0, 0], [0, 1022, 0])
+    for k in range(50):
+        w.add(Body(f"Sat {k}", "satellite", 10.0, parent_id=0), [R0 + 1e5 * (k + 1), 0, 0],
+              [0, 7000.0, 0])
+    p = Predictor(Simulation(w), craft)
+    names = [b.name for b in p.sim.world.bodies]
+    assert names == ["Earth", "Craft", "Moon"]
+    assert len(w) == 53
+
+
+def test_advance_respects_wall_budget():
+    w, _, craft = earth_and_craft(r=4.0e8, v=[0, 1000.0, 0])
+    for k in range(1000):
+        w.add(Body(f"Sat {k}", "satellite", 10.0, parent_id=0), [R0 + 1e4 * (k + 1), 0, 0],
+              [0, 7000.0, 0])
+    p = Predictor(Simulation(w, max_dt=1.0), craft)
+    started = time.perf_counter()
+    done = p.advance(0.004)
+    elapsed = time.perf_counter() - started
+    assert done is False and not p.path.done
+    assert elapsed < 0.004 + 0.005
+    assert len(p.path.times) > 1
+
+
+def test_step_cap_ends_prediction(monkeypatch):
+    monkeypatch.setattr(prediction, "MAX_PREDICTION_STEPS", 300)
+    w, _, craft = earth_and_craft()
+    # a tiny eta forces steps far shorter than horizon / (cap / 2), so the cap binds first
+    path = run_to_done(Predictor(Simulation(w, eta=1e-4), craft))
+    assert path.done and len(path.times) == 300 + 1
+    assert path.times[-1] < 1000.0  # far short of 1.5 periods (~8,700 s)
+
+
+def test_live_world_untouched():
+    w, _, craft = earth_and_craft(nodes=[Maneuver(600.0, prograde=100.0)])
+    sim = Simulation(w)
+    pos, vel, t = w.pos.copy(), w.vel.copy(), w.time
+    nodes = list(w.get(craft).maneuvers)
+    run_to_done(Predictor(sim, craft, extra=[Maneuver(1200.0, prograde=50.0)]))
+    assert np.array_equal(w.pos, pos) and np.array_equal(w.vel, vel) and w.time == t
+    assert w.get(craft).engine.propellant == 400.0 and w.get(craft).mass == 1000.0
+    assert w.get(craft).maneuvers == nodes
+    assert sim.events == []
+
+
+def test_prediction_ends_when_reference_vanishes():
+    w = World()
+    w.add(Body("Earth", "planet", M_EARTH, R_EARTH), [0, 0, 0], [0, 0, 0])
+    moon = w.add(Body("Moon", "moon", M_MOON, 1.7374e6, parent_id=0), [5.0e7, 0, 0],
+                 [-5000.0, 0, 0])
+    # orbits the Moon in the plane across its fall, so it never reaches Earth's surface
+    v = math.sqrt(G * M_MOON / 3.0e6)
+    craft = w.add(Body("Craft", "satellite", 1000.0, 1.0, parent_id=moon),
+                  [5.0e7, 3.0e6, 0], [-5000.0, 0, v])
+    p = Predictor(Simulation(w), craft)
+    assert p.path.reference_id == moon
+    path = run_to_done(p)
+    assert path.done
+    assert "Moon" not in [b.name for b in p.sim.world.bodies]
+    assert path.times[-1] < p.sim.world.time
+    assert not any(m.kind is MarkerKind.IMPACT for m in path.markers)
