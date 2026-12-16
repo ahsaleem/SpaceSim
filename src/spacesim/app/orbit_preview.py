@@ -76,18 +76,27 @@ class Handle(StrEnum):
     NONE = "none"
 
 
+def _near_polyline(pts: np.ndarray, x: float, y: float, tol: float) -> bool:
+    """Whether (x, y) is within ``tol`` px of the closed polyline ``pts``."""
+    p = np.array([x, y])
+    a, b = pts, np.roll(pts, -1, axis=0)
+    ab = b - a
+    t = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0.0, 1.0)
+    return bool((np.hypot(*(a + t[:, None] * ab - p).T) <= tol).any())
+
+
 def hit_handle(draft: OrbitDraft, view: PreviewView, x: float, y: float, tol: float = 8.0) -> Handle:
-    """The nearest handle within ``tol`` px (the body wins ties), else NONE."""
-    best, best_d = Handle.NONE, tol
+    """Periapsis, then apoapsis, then the body (its marker or anywhere on the ellipse)."""
     for handle, (hx, hy) in (
-        (Handle.BODY, body_px(draft, view)),
         (Handle.PERIAPSIS, periapsis_px(draft, view)),
         (Handle.APOAPSIS, apoapsis_px(draft, view)),
     ):
-        d = math.hypot(x - hx, y - hy)
-        if d <= best_d:
-            best, best_d = handle, d
-    return best
+        if math.hypot(x - hx, y - hy) <= tol:
+            return handle
+    bx, by = body_px(draft, view)
+    if math.hypot(x - bx, y - by) <= tol or _near_polyline(ellipse_px(draft, view), x, y, tol):
+        return Handle.BODY
+    return Handle.NONE
 
 
 def drag(draft: OrbitDraft, view: PreviewView, handle: Handle, x: float, y: float) -> None:

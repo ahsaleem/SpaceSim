@@ -84,3 +84,19 @@ def test_click_empty_canvas_sets_eccentricity_within_limits(ellipse_draft, view)
 def test_tiny_parent_still_drawn_at_least_3px(ellipse_draft, view):
     ellipse_draft.parent_radius = 1.0
     assert parent_radius_px(ellipse_draft, view) == 3.0
+
+
+def test_periapsis_handle_wins_when_body_sits_on_it(ellipse_draft, view):
+    ellipse_draft.nu = 0.0
+    assert hit_handle(ellipse_draft, view, *periapsis_px(ellipse_draft, view)) is Handle.PERIAPSIS
+
+
+def test_body_grabbable_anywhere_on_ellipse(ellipse_draft, view):
+    ellipse_draft.nu = 0.0
+    saved = ellipse_draft.nu
+    ellipse_draft.nu = 2.0
+    x, y = body_px(ellipse_draft, view)
+    ellipse_draft.nu = saved
+    assert hit_handle(ellipse_draft, view, x, y) is Handle.BODY
+    drag(ellipse_draft, view, Handle.BODY, x, y)
+    assert ellipse_draft.nu == pytest.approx(2.0)
