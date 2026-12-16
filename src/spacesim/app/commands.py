@@ -122,6 +122,7 @@ def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -
     body_id = world.add(body, world.pos[pi] + dr, world.vel[pi] + dv)
     world.invalidate()
     state.selected_id = body_id
+    state.mark_dirty()
     state.status = f"Added {body.name}"
     return body_id
 
@@ -133,6 +134,7 @@ def apply_elements(state: AppState, body_id: int, el: OrbitalElements) -> None:
         raise ValueError(f"{body.name} has no parent to orbit")
     _require_massive(_world(state), body.parent_id)
     _place_relative(state, body_id, body.parent_id, el)
+    state.mark_dirty()
     state.status = f"Updated orbit of {body.name}"
 
 
@@ -149,6 +151,7 @@ def open_scenario(state: AppState, path: Path) -> bool:
     state.selected_id = None
     state.seen_events = 0
     state.scenario_path = path
+    state.take_snapshot()
     focus_default(state)
     state.status = f"Opened {path.name}"
     return True
@@ -157,6 +160,7 @@ def open_scenario(state: AppState, path: Path) -> bool:
 def save_scenario_as(state: AppState, path: Path) -> None:
     save_scenario(state.scenario, path)
     state.scenario_path = path
+    state.take_snapshot()
     state.status = f"Saved {path.name}"
 
 
@@ -171,6 +175,7 @@ def remove_body(state: AppState, body_id: int) -> None:
         focus(state, body.parent_id)
     world.remove(body_id)
     state.trails.forget(body_id)
+    state.mark_dirty()
     state.status = f"Removed {body.name}"
     sync_after_world_change(state)
 

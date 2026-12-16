@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from spacesim.core.scenario import Scenario
+from spacesim.core.scenario import Scenario, dumps_scenario
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import RenderOptions
 from spacesim.render.trails import Trails
@@ -21,3 +21,12 @@ class AppState:
     selected_id: int | None = None
     status: str = ""
     seen_events: int = 0  # how many of simulation.events have been reported
+    dirty: bool = False  # edited since the last open / save / new / reset
+    snapshot: str = ""  # scenario TOML text at the last clean point; "Reset to start" restores it
+
+    def take_snapshot(self) -> None:
+        self.snapshot = dumps_scenario(self.scenario)
+        self.dirty = False
+
+    def mark_dirty(self) -> None:
+        self.dirty = True

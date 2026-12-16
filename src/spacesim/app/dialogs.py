@@ -6,7 +6,7 @@ from pathlib import Path
 
 from imgui_bundle import portable_file_dialogs as pfd
 
-from spacesim.app import commands
+from spacesim.app import commands, session
 from spacesim.app.state import AppState
 from spacesim.paths import SCENARIO_DIR
 
@@ -31,8 +31,8 @@ def save_as_dialog(state: AppState) -> None:
 
 
 def save(state: AppState) -> None:
-    """Save to the current file, or behave as Save As when there is none."""
-    if state.scenario_path is None:
+    """Save to the current file; behave as Save As when there is none or it is a bundled file."""
+    if state.scenario_path is None or session.is_bundled(state.scenario_path):
         save_as_dialog(state)
     else:
         _save(state, state.scenario_path)

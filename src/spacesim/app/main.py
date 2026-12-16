@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(args.scenario)
     state = AppState(load_scenario(path), path, OrbitCamera(), RenderOptions(), Trails())
     state.scenario.simulation.time_warp = INITIAL_TIME_WARP
+    state.take_snapshot()
     commands.focus_default(state)
     gl: dict = {}
     frame = {"n": 0}
