@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from imgui_bundle import imgui
-from imgui_bundle import portable_file_dialogs as pfd
 
 from spacesim.app import commands
 from spacesim.app.add_body import (
@@ -18,16 +15,12 @@ from spacesim.app.add_body import (
 )
 from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.state import AppState
-from spacesim.app.widgets import ERROR_COLOR, orbit_editor
+from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
 from spacesim.core.bodies import BodyKind
-from spacesim.paths import TEXTURE_DIR
 from spacesim.render.renderer import Ghost
 
 POPUP = "Add body"
 NO_PARENT = "None (place freely)"
-NO_TEXTURE = "(none)"
-BROWSE = "Browse..."
-IMAGE_FILTERS = ["Images (*.jpg *.jpeg *.png)", "*.jpg *.jpeg *.png", "All files", "*"]
 PREVIEW_SIZE = (360.0, 220.0)
 
 _KINDS = list(BodyKind)
@@ -57,12 +50,6 @@ def _init_fields(draft: AddBodyDraft) -> None:
 def _refresh_text(draft: AddBodyDraft) -> None:
     _dlg["mass_text"] = _fmt(draft.mass / MASS_UNITS[_dlg["mass_unit"]])
     _dlg["radius_text"] = _fmt(draft.radius / RADIUS_UNITS[_dlg["radius_unit"]])
-
-
-def _texture_files() -> list[str]:
-    if not TEXTURE_DIR.is_dir():
-        return []
-    return sorted(p.name for p in TEXTURE_DIR.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
 
 
 def _amount_field(
@@ -144,34 +131,14 @@ def _free_section(draft: AddBodyDraft) -> None:
         _dlg["free_error"] = f"Position/velocity: {err}"
 
 
-def _browse_texture(draft: AddBodyDraft) -> None:
-    picked = pfd.open_file("Choose a texture", str(TEXTURE_DIR), IMAGE_FILTERS).result()
-    if not picked:
-        return
-    path = Path(picked[0])
-    if path.parent.resolve() == TEXTURE_DIR.resolve():
-        draft.texture = path.name
-        _dlg["error"] = ""
-    else:
-        # textures are looked up by bare name in the texture folder only
-        _dlg["error"] = f"Copy {path.name} into {TEXTURE_DIR} to use it as a texture"
-
-
 def _appearance_section(draft: AddBodyDraft) -> None:
     if imgui.collapsing_header("Appearance", imgui.TreeNodeFlags_.default_open):
         _, rgb = imgui.color_edit3("Colour", list(draft.color))
         draft.color = (rgb[0], rgb[1], rgb[2])
-        files = _texture_files()
-        names = [NO_TEXTURE] + files + [BROWSE]
-        row = files.index(draft.texture) + 1 if draft.texture in files else 0
-        changed, row = imgui.combo("Texture", row, names)
-        if changed:
-            if names[row] == BROWSE:
-                _browse_texture(draft)
-            else:
-                draft.texture = None if names[row] == NO_TEXTURE else names[row]
-        if draft.texture:
-            imgui.text_disabled(f"File: {draft.texture}")  # no thumbnail: GL textures live in the renderer
+        texture, message = texture_picker(draft.texture)
+        if message or texture != draft.texture:
+            _dlg["error"] = message
+        draft.texture = texture
         days = draft.rotation_period / 86400.0
         imgui.set_next_item_width(140)
         changed, days = imgui.input_double("Day length (days, 0 = no spin)", days, 0.0, 0.0, "%.6g")

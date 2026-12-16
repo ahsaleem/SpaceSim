@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 from imgui_bundle import imgui
+from imgui_bundle import portable_file_dialogs as pfd
 
 from spacesim.app import orbit_preview as op
 from spacesim.app.format import format_distance, format_duration
 from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.orbit_preview import Handle, PreviewView
+from spacesim.paths import TEXTURE_DIR
 
 ERROR_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
 WARN_COLOR = imgui.ImVec4(1.0, 0.75, 0.3, 1.0)
+
+NO_TEXTURE = "(none)"
+BROWSE = "Browse..."
+IMAGE_FILTERS = ["Images (*.jpg *.jpeg *.png)", "*.jpg *.jpeg *.png", "All files", "*"]
 
 ZOOM_RANGE = (0.2, 20.0)
 CANVAS_HEIGHT = 220.0
@@ -85,12 +92,13 @@ def _field(draft: OrbitDraft, st: dict, name: str, label: str, key: str) -> bool
 
 
 def _readouts(draft: OrbitDraft) -> None:
+    suffix = " above the innermost stable orbit" if draft.above_isco else ""
     imgui.text(
-        f"Periapsis altitude {format_distance(draft.periapsis_altitude)}"
+        f"Periapsis altitude{suffix} {format_distance(draft.periapsis_altitude)}"
         f"  ({draft.speed_at_periapsis / 1000:.3f} km/s)"
     )
     imgui.text(
-        f"Apoapsis altitude {format_distance(draft.apoapsis_altitude)}"
+        f"Apoapsis altitude{suffix} {format_distance(draft.apoapsis_altitude)}"
         f"  ({draft.speed_at_apoapsis / 1000:.3f} km/s)"
     )
     imgui.text(f"Period {format_duration(draft.period)}")
@@ -162,3 +170,38 @@ def orbit_editor(draft: OrbitDraft, view: PreviewView, key: str) -> bool:
     changed |= _canvas(draft, view, st)
     imgui.pop_id()
     return changed
+
+
+def _texture_files() -> list[str]:
+    if not TEXTURE_DIR.is_dir():
+        return []
+    return sorted(p.name for p in TEXTURE_DIR.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+
+
+def _browse_texture() -> tuple[str | None, str]:
+    picked = pfd.open_file("Choose a texture", str(TEXTURE_DIR), IMAGE_FILTERS).result()
+    if not picked:
+        return None, ""
+    path = Path(picked[0])
+    if path.parent.resolve() == TEXTURE_DIR.resolve():
+        return path.name, ""
+    # textures are looked up by bare name in the texture folder only
+    return None, f"Copy {path.name} into {TEXTURE_DIR} to use it as a texture"
+
+
+def texture_picker(current: str | None, label: str = "Texture") -> tuple[str | None, str]:
+    """Combo of the texture folder plus Browse... Returns (texture, message); message is a problem."""
+    files = _texture_files()
+    names = [NO_TEXTURE] + files + [BROWSE]
+    row = files.index(current) + 1 if current in files else 0
+    changed, row = imgui.combo(label, row, names)
+    message = ""
+    if changed:
+        if names[row] == BROWSE:
+            picked, message = _browse_texture()
+            current = picked or current
+        else:
+            current = None if names[row] == NO_TEXTURE else names[row]
+    if current:
+        imgui.text_disabled(f"File: {current}")  # no thumbnail: GL textures live in the renderer
+    return current, message

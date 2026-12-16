@@ -58,6 +58,7 @@ def _install(state: AppState, scenario: Scenario, path: Path | None) -> None:
     state.scenario_path = path
     state.trails = Trails()  # an old Trails would stop recording if world time went backwards
     state.selected_id = None
+    commands.end_edit(state)  # body ids restart with the new world
     state.seen_events = 0
     state.take_snapshot()
 

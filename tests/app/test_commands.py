@@ -289,3 +289,80 @@ def test_pick_ignores_ids_no_longer_in_the_world(state):
     earth = w(state).find("Earth").id
     stale = {**drawn, 9999: (drawn[earth][0], drawn[earth][1] * 2)}  # bigger, same centre
     assert commands.pick_body(state, stale, 400, 300, 800, 600) == earth
+
+
+# --- Task 8: Inspector edit flow ---------------------------------------------------------------
+
+
+def _id(s, name):
+    return w(s).find(name).id
+
+
+def _rel(s, body_id, parent_id):
+    world = w(s)
+    i, j = world.index_of(body_id), world.index_of(parent_id)
+    return np.concatenate([world.pos[i] - world.pos[j], world.vel[i] - world.vel[j]])
+
+
+def test_apply_moves_moons_with_planet(state):
+    moon, orbiter = _id(state, "Moon"), _id(state, "Lunar Orbiter")
+    rel = _rel(state, orbiter, moon)
+    before = w(state).pos[w(state).index_of(moon)].copy()
+    commands.apply_elements(state, moon, OrbitalElements.from_a(5e8, 0.1))
+    assert not np.allclose(w(state).pos[w(state).index_of(moon)], before)
+    assert np.allclose(_rel(state, orbiter, moon), rel)
+
+
+def test_apply_clears_trail(state):
+    moon = _id(state, "Moon")
+    state.trails.record(w(state))
+    assert state.trails.points(moon).shape[0] > 0
+    commands.apply_elements(state, moon, OrbitalElements.from_a(5e8, 0.1))
+    assert state.trails.points(moon).shape[0] == 0
+
+
+def test_begin_edit_creates_draft_and_ghost(state):
+    moon = _id(state, "Moon")
+    commands.begin_edit(state, moon)
+    assert state.edit is not None and state.edit.body_id == moon
+    assert state.ghost is not None and state.ghost.parent_id == _id(state, "Earth")
+    commands.end_edit(state)
+    assert state.edit is None and state.ghost is None
+
+
+def test_begin_edit_refuses_a_parentless_body(state):
+    commands.begin_edit(state, _id(state, "Earth"))
+    assert state.edit is None
+
+
+def test_edit_ends_when_body_absorbed(state):  # Review Focus 2
+    commands.begin_edit(state, _id(state, "Moon"))
+    w(state).remove(_id(state, "Moon"))
+    commands.sync_after_world_change(state)
+    assert state.edit is None and state.ghost is None
+
+
+def test_edit_ends_when_selection_changes(state):
+    commands.select(state, _id(state, "Moon"))
+    commands.begin_edit(state, _id(state, "Moon"))
+    commands.select(state, _id(state, "Earth"))
+    assert state.edit is None and state.ghost is None
+
+
+def test_set_appearance_marks_dirty(state):
+    moon = _id(state, "Moon")
+    state.dirty = False
+    commands.set_appearance(
+        state, moon, color=(0.1, 0.2, 0.3), texture="moon.jpg", rotation_period=1000.0, emits_light=True
+    )
+    body = w(state).get(moon)
+    assert state.dirty and body.color == (0.1, 0.2, 0.3) and body.texture == "moon.jpg"
+    assert body.rotation_period == 1000.0 and body.emits_light is True
+    commands.set_appearance(state, moon, texture="")
+    assert w(state).get(moon).texture is None and w(state).get(moon).color == (0.1, 0.2, 0.3)
+
+
+def test_new_scenario_ends_the_edit(state):
+    commands.begin_edit(state, _id(state, "Moon"))
+    assert commands.open_scenario(state, Path("scenarios/solar_system.toml"))
+    assert state.edit is None and state.ghost is None

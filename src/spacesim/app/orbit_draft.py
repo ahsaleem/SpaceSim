@@ -40,6 +40,7 @@ class OrbitDraft:
     argp: float
     nu: float
     error: str = ""
+    above_isco: bool = False  # parent is a black hole: altitudes are above 3 r_s, not a surface
 
     @classmethod
     def for_parent(
@@ -66,6 +67,7 @@ class OrbitDraft:
             raan=0.0,
             argp=0.0,
             nu=0.0,
+            above_isco=parent.kind is BodyKind.BLACK_HOLE,
         )
         if el is not None and not el.is_open:
             draft.a, draft.e = el.a, el.e

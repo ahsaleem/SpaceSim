@@ -184,3 +184,16 @@ def test_draft_invalid_when_parent_is_not_massive(sun_earth_moon_iss):
     d = OrbitDraft.for_parent(w, w.find("Earth").id, 1000.0)
     w.set_mass(w.find("Earth").id, 0.0)
     assert d.is_valid_in(w) is False
+
+
+def test_black_hole_parent_is_flagged_for_altitude_labels():
+    from pathlib import Path
+
+    from spacesim.core.scenario import load_scenario
+
+    sc = load_scenario(Path("scenarios/black_hole_flyby.toml"))
+    world = sc.simulation.world
+    bh = next(b for b in world.bodies if b.kind.value == "black_hole")
+    assert OrbitDraft.for_parent(world, bh.id, 1.0).above_isco
+    ember = world.find("Ember")
+    assert not OrbitDraft.for_parent(world, ember.id, 1.0).above_isco

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.core.scenario import Scenario, dumps_scenario
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import Ghost, RenderOptions
@@ -20,6 +21,7 @@ class AppState:
     trails: Trails
     selected_id: int | None = None
     ghost: Ghost | None = None  # draft orbit shown dashed while editing
+    edit: OrbitDraft | None = None  # Inspector orbit edit in progress
     status: str = ""
     seen_events: int = 0  # how many of simulation.events have been reported
     dirty: bool = False  # edited since the last open / save / new / reset

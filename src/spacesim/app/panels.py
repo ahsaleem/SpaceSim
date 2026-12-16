@@ -4,30 +4,20 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs
-from spacesim.app.format import format_distance, format_duration
+from spacesim.app.format import format_distance, format_duration, format_mass, format_speed
+from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.state import AppState
-from spacesim.app.widgets import ERROR_COLOR
+from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
 from spacesim.core.bodies import Body
 from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.kepler import OrbitalElements
-from spacesim.core.units import G, parse_quantity
+from spacesim.core.units import G
 from spacesim.core.world import World
 
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
-
-# (label, default unit) of the orbital element fields, in OrbitalElements.from_a order
-ELEMENT_FIELDS = (
-    ("a", "m"),
-    ("e", None),
-    ("i", "deg"),
-    ("RAAN", "deg"),
-    ("argp", "deg"),
-    ("nu", "deg"),
-)
-
 
 def _tree_node(state: AppState, world: World, body_id: int, children: dict) -> None:
     body = world.get(body_id)
@@ -68,74 +58,124 @@ def bodies_panel(state: AppState) -> None:
 
 def _row(label: str, value: str) -> None:
     imgui.text_disabled(label)
-    imgui.same_line(110)
+    imgui.same_line(_FIELD_COLUMN + 30)
     imgui.text(value)
 
 
-# Edit buffer of the Inspector's element fields, relative to the body's parent (the frame
-# apply_elements uses). Refilled when the selection or the scenario changes.
-_edit: dict = {"scenario": None, "body_id": None, "fields": [""] * 6, "error": ""}
+_FIELD_COLUMN = 110
+_PREVIEW_SIZE = (360.0, 220.0)
+_REMOVE_POPUP = "Remove body?"
+OPEN_ORBIT_NOTE = "Open orbit - edit by burns or scenario file"
+_preview_view = PreviewView(*_PREVIEW_SIZE)
 
 
-def _fill_buffer(state: AppState, body_id: int, el: OrbitalElements) -> None:
-    deg = math.degrees
-    _edit["scenario"] = state.scenario
-    _edit["body_id"] = body_id
-    _edit["fields"] = [
-        f"{el.a:.10g} m",
-        f"{el.e:.10g}",
-        f"{deg(el.i):.8g} deg",
-        f"{deg(el.raan):.8g} deg",
-        f"{deg(el.argp):.8g} deg",
-        f"{deg(el.nu):.8g} deg",
-    ]
-    _edit["error"] = ""
+def _overview(state: AppState, body: Body) -> None:
+    world = state.scenario.simulation.world
+    imgui.text(body.name)
+    _row("Kind", str(body.kind))
+    _row("Mass", format_mass(body.mass))
+    _row("Radius", format_distance(body.radius))
+    live = {b.id for b in world.bodies}
+    if body.parent_id is None or body.parent_id not in live:
+        _row("Parent", "none")
+        return
+    parent = world.get(body.parent_id)
+    i, j = world.index_of(body.id), world.index_of(parent.id)
+    _row("Parent", parent.name)
+    _row("Distance", format_distance(float(np.linalg.norm(world.pos[i] - world.pos[j]))))
+    _row("Speed", format_speed(float(np.linalg.norm(world.vel[i] - world.vel[j]))))
 
 
-def buffer_is_stale(state: AppState, body_id: int) -> bool:
-    """True when the edit buffer belongs to another body or scenario (ids restart per World)."""
-    return _edit["scenario"] is not state.scenario or _edit["body_id"] != body_id
+def _orbit_readout(state: AppState, body: Body) -> None:
+    world = state.scenario.simulation.world
+    osc = osculating_elements(world, body.id)
+    if osc is None:
+        imgui.text_disabled("Not orbiting anything.")
+        return
+    primary_id, el = osc
+    mu = G * (body.mass + world.get(primary_id).mass)
+    _row("Around", world.get(primary_id).name)
+    if not el.is_open:
+        _row("Semi-major axis", format_distance(el.a))
+    _row("Eccentricity", f"{el.e:.4f}")
+    _row("Inclination", f"{math.degrees(el.i):.2f} deg")
+    _row("Period", "escape" if el.is_open else format_duration(el.period(mu)))
+    _row("Periapsis", format_distance(el.periapsis))
+    _row("Apoapsis", "inf" if el.is_open else format_distance(el.apoapsis))
+    if el.is_open:
+        imgui.text_wrapped(OPEN_ORBIT_NOTE)
 
 
-def parse_elements(fields: list[str]) -> OrbitalElements:
-    """Parse element strings (unit strings accepted); raises ValueError with a readable message."""
-    values = []
-    for (label, unit), text in zip(ELEMENT_FIELDS, fields, strict=True):
+def _edit_section(state: AppState, body: Body) -> None:
+    draft = state.edit
+    parent = state.scenario.simulation.world.get(draft.parent_id)
+    imgui.text_disabled(f"Editing the orbit around {parent.name}")
+    orbit_editor(draft, _preview_view, "inspector")
+    commands.sync_ghost(state)  # every frame: cheap, and the draft may have changed
+    if imgui.button("Apply"):
         try:
-            # parse_quantity returns SI: metres and radians
-            values.append(float(text) if unit is None else parse_quantity(text, unit))
+            commands.apply_elements(state, body.id, draft.elements())
+            commands.end_edit(state)
         except ValueError as err:
-            raise ValueError(f"{label}: {err}") from None
-    return OrbitalElements.from_a(*values)
+            draft.error = str(err)
+    imgui.same_line()
+    if imgui.button("Cancel"):
+        commands.end_edit(state)
 
 
-def _element_editor(state: AppState, body: Body) -> None:
+def _orbit_section(state: AppState, body: Body) -> None:
+    if not imgui.collapsing_header("Orbit", imgui.TreeNodeFlags_.default_open):
+        return
+    if state.edit is not None and state.edit.body_id == body.id:
+        _edit_section(state, body)
+        return
+    _orbit_readout(state, body)
     el = commands.parent_elements(state, body.id)
     if el is None:
         return
-    if buffer_is_stale(state, body.id):
-        _fill_buffer(state, body.id, el)
-    parent_name = state.scenario.simulation.world.get(body.parent_id).name
-    imgui.separator()
-    imgui.text_disabled(f"Edit orbit relative to {parent_name}")
-    for k, (label, _) in enumerate(ELEMENT_FIELDS):
-        imgui.text(label)
-        imgui.same_line(60)
-        imgui.set_next_item_width(-1)
-        _, _edit["fields"][k] = imgui.input_text(f"##el{k}", _edit["fields"][k])
-    if imgui.button("Apply"):
-        try:
-            commands.apply_elements(state, body.id, parse_elements(_edit["fields"]))
-            _edit["error"] = ""
-        except ValueError as err:
-            _edit["error"] = str(err)
+    if el.is_open:
+        imgui.text_disabled(OPEN_ORBIT_NOTE)
+    elif imgui.button("Edit orbit"):
+        commands.begin_edit(state, body.id)
+
+
+def _appearance_section(state: AppState, body: Body) -> None:
+    if not imgui.collapsing_header("Appearance", imgui.TreeNodeFlags_.default_open):
+        return
+    changed, rgb = imgui.color_edit3("Colour", list(body.color))
+    if changed:
+        commands.set_appearance(state, body.id, color=(rgb[0], rgb[1], rgb[2]))
+    texture, message = texture_picker(body.texture)
+    if texture != body.texture:
+        commands.set_appearance(state, body.id, texture=texture or "")
+    if message:
+        imgui.text_colored(ERROR_COLOR, message)
+    days = body.rotation_period / 86400.0
+    imgui.set_next_item_width(100)
+    changed, days = imgui.input_double("Day length (days)", days, 0.0, 0.0, "%.6g")
+    if changed:
+        commands.set_appearance(state, body.id, rotation_period=max(0.0, days) * 86400.0)
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("0 = does not spin")
+    changed, emits = imgui.checkbox("Emits light", body.emits_light)
+    if changed:
+        commands.set_appearance(state, body.id, emits_light=emits)
+
+
+def _remove_popup(state: AppState, body: Body) -> None:
+    if imgui.button("Remove..."):
+        imgui.open_popup(_REMOVE_POPUP)
+    opened, _ = imgui.begin_popup_modal(_REMOVE_POPUP, None, imgui.WindowFlags_.always_auto_resize)
+    if not opened:
+        return
+    imgui.text(f"Remove {body.name}? Its moons and satellites stay, without a parent.")
+    if imgui.button("Remove"):
+        commands.remove_body(state, body.id)
+        imgui.close_current_popup()
     imgui.same_line()
-    if imgui.button("Reset"):
-        _fill_buffer(state, body.id, el)
-    if _edit["error"]:
-        imgui.push_style_color(imgui.Col_.text, ERROR_COLOR)
-        imgui.text_wrapped(_edit["error"])
-        imgui.pop_style_color()
+    if imgui.button("Cancel"):
+        imgui.close_current_popup()
+    imgui.end_popup()
 
 
 def inspector_panel(state: AppState) -> None:
@@ -144,31 +184,14 @@ def inspector_panel(state: AppState) -> None:
         imgui.text_disabled("Click a body to inspect it.")
         return
     body = world.get(state.selected_id)
-    _row("Name", body.name)
-    _row("Kind", str(body.kind))
-    _row("Mass", f"{body.mass:.4e} kg")
-    _row("Radius", format_distance(body.radius))
-
-    osc = osculating_elements(world, body.id)
-    if osc is None:
-        for label in ("Primary", "a", "e", "i", "Period", "Periapsis", "Apoapsis"):
-            _row(label, "-")
-    else:
-        primary_id, el = osc
-        mu = G * (body.mass + world.get(primary_id).mass)
-        _row("Primary", world.get(primary_id).name)
-        _row("Period", "escape" if el.is_open else format_duration(el.period(mu)))
-        _row("Periapsis", format_distance(el.periapsis))
-        _row("Apoapsis", "inf" if el.is_open else format_distance(el.apoapsis))
-
-    _element_editor(state, body)
-
+    _overview(state, body)
+    _orbit_section(state, body)
+    _appearance_section(state, body)
     imgui.separator()
     if imgui.button("Focus"):
         commands.focus(state, body.id)
     imgui.same_line()
-    if imgui.button("Remove"):
-        commands.remove_body(state, body.id)
+    _remove_popup(state, body)
 
 
 def time_panel(state: AppState) -> None:
