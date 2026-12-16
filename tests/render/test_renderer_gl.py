@@ -113,3 +113,20 @@ def test_ghost_draws_and_missing_parent_is_skipped(ctx, sun_earth_moon_iss):
 
     assert count(Ghost(earth.id, el)) > 0
     assert count(Ghost(9999, el)) == 0
+
+
+def test_intensity_brightens_lit_planet(ctx):
+    from spacesim.core.scenario import load_scenario
+    from spacesim.render.camera import OrbitCamera
+    from spacesim.render.renderer import Renderer, RenderOptions
+
+    w = load_scenario("scenarios/earth_moon.toml").simulation.world
+    cam = OrbitCamera(target_id=w.find("Earth").id, distance=3e7)
+    r = Renderer(ctx)
+
+    def centre_sum(intensity: float) -> int:
+        tex = r.render(w, cam, 64, 64, RenderOptions(light_intensity=intensity), None)
+        px = np.frombuffer(tex.read(), dtype=np.uint8).reshape(64, 64, -1)
+        return int(px[32, 32, :3].sum())
+
+    assert centre_sum(3.0) > centre_sum(0.5)

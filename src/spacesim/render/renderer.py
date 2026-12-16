@@ -15,13 +15,12 @@ from spacesim.core.kepler import OrbitalElements, conic_points
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
+from spacesim.render.lighting import MAX_LIGHTS, LightMode, select_lights
 from spacesim.render.textures import TextureCache
 from spacesim.render.trails import Trails
 
 FAR = 1e16  # must match the camera's far plane
 FCOEF = 2.0 / math.log2(FAR + 1.0)
-AMBIENT = 0.04
-MAX_LIGHTS = 4
 STAR_GLOW_SCALE = 4.0
 BLACK_HOLE_RING_SCALE = 3.0
 BLACK_HOLE_RING_COLOR = (1.0, 0.55, 0.15)
@@ -83,6 +82,13 @@ class RenderOptions:
     show_trails: bool = True
     min_px: float = 4.0
     exaggerate: bool = True  # if False, min_px is treated as 0
+    light_intensity: float = 1.0  # 0.3 - 5.0
+    light_color: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    ambient: float = 0.04  # 0 - 0.5
+    light_mode: LightMode = LightMode.STARS
+    fixed_direction: tuple[float, float, float] = (1, 0, 0)
+    show_labels: bool = True  # read by the app (Task 12), not by the renderer
+    trail_length: int = 400  # read by the app (Task 12), not by the renderer
 
 
 class Renderer:
@@ -113,7 +119,6 @@ class Renderer:
         self._set(self._body_prog, "u_day", 0)
         self._set(self._body_prog, "u_night", 1)
         self._set(self._body_prog, "u_fcoef", FCOEF)
-        self._set(self._body_prog, "u_ambient", AMBIENT)
         self._set(self._glow_prog, "u_fcoef", FCOEF)
 
         self._line_prog = ctx.program(
@@ -213,7 +218,7 @@ class Renderer:
         proj = camera.projection(w / h)
         forward = -view[2, :3]
 
-        self._upload_lights(world, centres, view)
+        self._upload_lights(world, origin, camera, view, options)
         prog = self._body_prog
         prog["u_proj"].write(to_gl(proj))
 
@@ -232,7 +237,7 @@ class Renderer:
             prog["u_mv"].write(to_gl(mv))
 
             mode = _MODE_LIT
-            if body.kind is BodyKind.STAR:
+            if body.kind is BodyKind.STAR or body.emits_light:
                 mode = _MODE_EMISSIVE
                 glows.append((centre, r * STAR_GLOW_SCALE, _GLOW_STAR, body.color))
             elif body.kind is BodyKind.BLACK_HOLE:
@@ -337,21 +342,27 @@ class Renderer:
             self._line_vao.render(mode, vertices=len(v), first=first)
             first += len(v)
 
-    def _upload_lights(self, world: World, centres: np.ndarray, view: np.ndarray) -> None:
-        stars = [i for i, b in enumerate(world.bodies) if b.kind is BodyKind.STAR][:MAX_LIGHTS]
-        lights = np.zeros((MAX_LIGHTS, 4))
-        if stars:
-            for k, i in enumerate(stars):
-                lights[k, :3] = (view @ np.append(centres[i], 1.0))[:3]
-                lights[k, 3] = 1.0
-            count = len(stars)
-        else:  # no star: a default directional light from +x
-            lights[0, :3] = view[:3, :3] @ np.array([1.0, 0.0, 0.0])
-            count = 1
+    def _upload_lights(
+        self, world: World, origin: np.ndarray, camera: OrbitCamera, view: np.ndarray, options
+    ) -> None:
+        # select_lights works in world space; shift by the floating origin, then into view space.
+        lights = select_lights(world, origin, -camera.eye_offset(), options)
+        pos = np.zeros((MAX_LIGHTS, 4))
+        colors = np.zeros((MAX_LIGHTS, 3))
+        for k, light in enumerate(lights):
+            if light.position is not None:
+                pos[k, :3] = (view @ np.append(light.position - origin, 1.0))[:3]
+                pos[k, 3] = 1.0
+            else:
+                pos[k, :3] = view[:3, :3] @ light.direction
+            colors[k] = light.color
         prog = self._body_prog
         if "u_lights" in prog:
-            prog["u_lights"].write(lights.astype("f4").tobytes())
-        self._set(prog, "u_light_count", count)
+            prog["u_lights"].write(pos.astype("f4").tobytes())
+        if "u_light_colors" in prog:
+            prog["u_light_colors"].write(colors.astype("f4").tobytes())
+        self._set(prog, "u_light_count", len(lights))
+        self._set(prog, "u_ambient", float(options.ambient))
 
     def _draw_glows(self, glows, view: np.ndarray, proj: np.ndarray) -> None:
         ctx = self.ctx
