@@ -24,12 +24,16 @@ NO_PARENT = "None (place freely)"
 PREVIEW_SIZE = (360.0, 220.0)
 
 _KINDS = list(BodyKind)
-_dlg: dict = {"request": False, "draft": None}
+_dlg: dict = {"request": False, "parent_id": None, "draft": None}
 
 
-def request_open(state: AppState) -> None:
-    """Ask for the dialog to open (it opens from draw, in its own ID scope)."""
+def request_open(state: AppState, parent_id: int | None = None) -> None:
+    """Ask for the dialog to open (it opens from draw, in its own ID scope).
+
+    parent_id preselects the parent (it is ignored if that body is gone or not massive).
+    """
     _dlg["request"] = True
+    _dlg["parent_id"] = parent_id
 
 
 def _fmt(value: float) -> str:
@@ -174,6 +178,10 @@ def draw(state: AppState) -> None:
     if _dlg["request"]:
         _dlg["request"] = False
         draft = AddBodyDraft.new(state, BodyKind.PLANET)
+        wanted = _dlg["parent_id"]
+        bodies = state.scenario.simulation.world.bodies
+        if wanted is not None and any(b.id == wanted and b.is_massive for b in bodies):
+            draft.set_parent(state, wanted)
         _dlg.update(draft=draft, view=PreviewView(*PREVIEW_SIZE))
         _init_fields(draft)
         imgui.open_popup(POPUP)

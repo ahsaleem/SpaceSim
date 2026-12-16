@@ -68,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def per_frame() -> None:
         add_body_dialog.draw(state)
+        panels.draw_remove_dialog(state)
         sim = state.scenario.simulation
         sim.advance(imgui.get_io().delta_time, wall_budget=SIM_WALL_BUDGET)
         state.trails.record(sim.world)

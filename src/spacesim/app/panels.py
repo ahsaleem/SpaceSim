@@ -9,6 +9,7 @@ from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs
 from spacesim.app.format import format_distance, format_duration, format_mass, format_speed
+from spacesim.app.hierarchy_view import Node, chunk_children, remove_message, tree
 from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.state import AppState
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
@@ -19,27 +20,60 @@ from spacesim.core.world import World
 
 WARP_LIMITED_COLOR = imgui.ImVec4(1.0, 0.3, 0.3, 1.0)
 
-def _tree_node(state: AppState, world: World, body_id: int, children: dict) -> None:
-    body = world.get(body_id)
-    kids = children.get(body_id, [])
+_remove_request: dict = {"body_id": None}
+
+
+def request_remove(body_id: int) -> None:
+    """Ask for the Remove confirmation (it opens from draw_remove_dialog, in its own ID scope)."""
+    _remove_request["body_id"] = body_id
+
+
+def _edit_body(state: AppState, body_id: int) -> None:
+    commands.select(state, body_id)
+    commands.begin_edit(state, body_id)
+
+
+def _body_actions(state: AppState, body_id: int) -> None:
+    """Focus / Edit... / Remove... - shared by the Bodies menu and the tree context menu."""
+    if imgui.menu_item("Focus", "", False)[0]:
+        commands.focus(state, body_id)
+    if imgui.menu_item("Edit...", "", False)[0]:
+        _edit_body(state, body_id)
+    if imgui.menu_item("Remove...", "", False)[0]:
+        request_remove(body_id)
+
+
+def _tree_node(state: AppState, world: World, node: Node) -> None:
+    body = world.get(node.body_id)
     flags = (
         imgui.TreeNodeFlags_.open_on_arrow
         | imgui.TreeNodeFlags_.default_open
         | imgui.TreeNodeFlags_.span_avail_width
     )
-    if not kids:
+    if not node.children:
         flags |= imgui.TreeNodeFlags_.leaf
-    if body_id == state.selected_id:
+    if node.body_id == state.selected_id:
         flags |= imgui.TreeNodeFlags_.selected
-    imgui.push_id(body_id)
+    imgui.push_id(node.body_id)
     is_open = imgui.tree_node_ex(f"{body.name}  ({body.kind})", flags)
     if imgui.is_item_clicked() and not imgui.is_item_toggled_open():
-        commands.select(state, body_id)
+        commands.select(state, node.body_id)
     if imgui.is_item_hovered() and imgui.is_mouse_double_clicked(imgui.MouseButton_.left):
-        commands.focus(state, body_id)
+        commands.focus(state, node.body_id)
+    if imgui.begin_popup_context_item("##body_context"):
+        _body_actions(state, node.body_id)
+        if imgui.menu_item("Add body here...", "", False)[0]:
+            add_body_dialog.request_open(state, node.body_id)
+        imgui.end_popup()
     if is_open:
-        for kid in kids:
-            _tree_node(state, world, kid, children)
+        for group, kids in chunk_children(node.children):
+            if not group:
+                for kid in kids:
+                    _tree_node(state, world, kid)
+            elif imgui.tree_node(group):
+                for kid in kids:
+                    _tree_node(state, world, kid)
+                imgui.tree_pop()
         imgui.tree_pop()
     imgui.pop_id()
 
@@ -47,13 +81,8 @@ def _tree_node(state: AppState, world: World, body_id: int, children: dict) -> N
 def bodies_panel(state: AppState) -> None:
     world = state.scenario.simulation.world
     imgui.text_disabled(state.scenario.name)
-    live = {b.id for b in world.bodies}
-    children: dict[int | None, list[int]] = {}
-    for b in world.bodies:
-        parent = b.parent_id if b.parent_id in live else None
-        children.setdefault(parent, []).append(b.id)
-    for root in children.get(None, []):
-        _tree_node(state, world, root, children)
+    for root in tree(world):
+        _tree_node(state, world, root)
 
 
 def _row(label: str, value: str) -> None:
@@ -162,19 +191,29 @@ def _appearance_section(state: AppState, body: Body) -> None:
         commands.set_appearance(state, body.id, emits_light=emits)
 
 
-def _remove_popup(state: AppState, body: Body) -> None:
-    if imgui.button("Remove..."):
-        imgui.open_popup(_REMOVE_POPUP)
+def draw_remove_dialog(state: AppState) -> None:
+    """The one Remove confirmation modal. Call once per frame from the top level of the GUI."""
+    world = state.scenario.simulation.world
+    body_id = _remove_request["body_id"]
+    if body_id is not None:
+        _remove_request["body_id"] = None
+        if any(b.id == body_id for b in world.bodies):
+            _remove_request["target"] = body_id
+            imgui.open_popup(_REMOVE_POPUP)
     opened, _ = imgui.begin_popup_modal(_REMOVE_POPUP, None, imgui.WindowFlags_.always_auto_resize)
     if not opened:
         return
-    imgui.text(f"Remove {body.name}? Its moons and satellites stay, without a parent.")
-    if imgui.button("Remove"):
-        commands.remove_body(state, body.id)
-        imgui.close_current_popup()
-    imgui.same_line()
-    if imgui.button("Cancel"):
-        imgui.close_current_popup()
+    target = _remove_request.get("target")
+    if target is None or not any(b.id == target for b in world.bodies):
+        imgui.close_current_popup()  # the body vanished (collision) while the modal was open
+    else:
+        imgui.text(remove_message(world, target))
+        if imgui.button("Remove"):
+            commands.remove_body(state, target)
+            imgui.close_current_popup()
+        imgui.same_line()
+        if imgui.button("Cancel"):
+            imgui.close_current_popup()
     imgui.end_popup()
 
 
@@ -191,7 +230,8 @@ def inspector_panel(state: AppState) -> None:
     if imgui.button("Focus"):
         commands.focus(state, body.id)
     imgui.same_line()
-    _remove_popup(state, body)
+    if imgui.button("Remove..."):
+        request_remove(body.id)
 
 
 def time_panel(state: AppState) -> None:
@@ -231,6 +271,31 @@ def status_bar(state: AppState) -> None:
     imgui.text(state.status)
 
 
+def _menu_node(state: AppState, node: Node) -> None:
+    if not imgui.begin_menu(node.name):
+        return
+    _body_actions(state, node.body_id)
+    if node.children:
+        imgui.separator()
+        for group, kids in chunk_children(node.children):
+            if not group:
+                for kid in kids:
+                    _menu_node(state, kid)
+            elif imgui.begin_menu(group):
+                for kid in kids:
+                    _menu_node(state, kid)
+                imgui.end_menu()
+    imgui.end_menu()
+
+
+def _bodies_menu(state: AppState) -> None:
+    for root in tree(state.scenario.simulation.world):
+        _menu_node(state, root)
+    imgui.separator()
+    if imgui.menu_item("Add body...", "Ctrl+A", False)[0]:
+        add_body_dialog.request_open(state)
+
+
 def menu_bar(state: AppState) -> None:
     if imgui.begin_menu("File"):
         if imgui.menu_item("Open...", "Ctrl+O", False)[0]:
@@ -243,9 +308,8 @@ def menu_bar(state: AppState) -> None:
         if imgui.menu_item("Quit", "", False)[0]:
             hello_imgui.get_runner_params().app_shall_exit = True
         imgui.end_menu()
-    if imgui.begin_menu("Edit"):
-        if imgui.menu_item("Add body...", "", False)[0]:
-            add_body_dialog.request_open(state)
+    if imgui.begin_menu("Bodies"):
+        _bodies_menu(state)
         imgui.end_menu()
     if imgui.begin_menu("View"):
         opts = state.options
