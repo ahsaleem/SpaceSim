@@ -38,6 +38,8 @@ class BurnEvent:
 
 def apply_burn(world: World, body_id: int, prograde: float, normal: float, radial: float) -> BurnEvent:
     """Apply an impulsive burn in the body's burn frame, limited by its propellant."""
+    if not all(math.isfinite(c) for c in (prograde, normal, radial)):
+        raise ValueError("burn components must be finite numbers")
     body = world.get(body_id)
     row = world.index_of(body_id)
     wanted = math.sqrt(prograde**2 + normal**2 + radial**2)
@@ -53,7 +55,7 @@ def apply_burn(world: World, body_id: int, prograde: float, normal: float, radia
     available = delta_v_remaining(body.mass, body.engine)
     applied = min(wanted, available)
     if applied <= 0.0:
-        return BurnEvent(world.time, body_id, body.name, wanted, 0.0, wanted > 0.0, False)
+        return BurnEvent(world.time, body_id, body.name, wanted, 0.0, wanted > 0.0, fallback)
     scale = applied / wanted
     dv_vec = scale * (prograde * frame[0] + normal * frame[1] + radial * frame[2])
     world.shift_family(body_id, np.zeros(3), dv_vec)

@@ -88,3 +88,30 @@ def test_schedule_keeps_time_order():
     for t, p in ((30, 1), (10, 2), (20, 3), (10, 4)):
         schedule(b, Maneuver(t, prograde=p))
     assert [(m.time, m.prograde) for m in b.maneuvers] == [(10, 2), (10, 4), (20, 3), (30, 1)]
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("slot", [0, 1, 2])
+def test_burn_rejects_non_finite(setup, bad, slot):
+    w, _, sat = setup
+    pos, vel = w.pos.copy(), w.vel.copy()
+    mass, prop = w.get(sat).mass, w.get(sat).engine.propellant
+    comps = [10.0, 0.0, 0.0]
+    comps[slot] = bad
+    with pytest.raises(ValueError, match="burn components must be finite numbers"):
+        apply_burn(w, sat, *comps)
+    assert np.array_equal(w.pos, pos) and np.array_equal(w.vel, vel)
+    assert w.get(sat).mass == mass and w.get(sat).engine.propellant == prop
+
+
+def test_degenerate_frame_burn_still_happens(setup):
+    w, earth, sat = setup
+    w.vel[w.index_of(sat)] = w.vel[w.index_of(earth)]
+    ev = apply_burn(w, sat, 50.0, 0.0, 0.0)
+    dv = w.vel[w.index_of(sat)] - w.vel[w.index_of(earth)]
+    r_hat = w.pos[w.index_of(sat)] - w.pos[w.index_of(earth)]
+    r_hat /= np.linalg.norm(r_hat)
+    assert np.linalg.norm(dv) == pytest.approx(50.0)
+    assert np.allclose(dv, 50.0 * r_hat)
+    assert ev.fallback_frame and ev.applied == pytest.approx(50.0)
+    assert ev.text.endswith(" (direction undefined, used a fallback frame)")
