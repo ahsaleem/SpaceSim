@@ -212,3 +212,24 @@ def test_hohmann_transfer_reaches_geo():
     _, el = osculating_elements(w, sat)
     a = el.p / (1 - el.e**2)
     assert abs(a - r2) / r2 < 0.005 and el.e < 0.01
+
+
+def test_floor_step_never_crosses_node():
+    w, _, (sat,) = orbit_world()
+    schedule(w.get(sat), Maneuver(100.0, prograde=1.0))
+    schedule(w.get(sat), Maneuver(100.002, prograde=1.0))
+    sim = Simulation(w, max_dt=3600.0)
+    sim.run_until(100.001, 100)
+    assert [e.time for e in burns(sim)] == [100.0, 100.002]
+
+
+def test_near_node_at_large_time_is_integrated_not_jumped():
+    w, _, (sat,) = orbit_world()
+    w.time = 1e8
+    schedule(w.get(sat), Maneuver(1e8 + 0.05, prograde=1.0))
+    sim = Simulation(w, max_dt=10.0)
+    before = w.pos[w.index_of(sat)].copy()
+    n = sim.run_until(1e8 + 0.05, 10)
+    moved = np.linalg.norm(w.pos[w.index_of(sat)] - before)
+    assert n == 1 and burns(sim)[0].time == 1e8 + 0.05
+    assert moved == pytest.approx(math.sqrt(G * M_EARTH / R0) * 0.05, rel=1e-3)

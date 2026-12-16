@@ -155,8 +155,8 @@ class Simulation:
             dt = self.next_dt(remaining)
             node_t = self.next_node_time()
             clamped = False
-            if node_t <= t_end and node_t - w.time <= dt:
-                if node_t - w.time <= 1e-9 * max(1.0, abs(w.time)):
+            if node_t - w.time <= dt:
+                if node_t - w.time <= 4 * math.ulp(max(1.0, abs(w.time))):
                     w.time = node_t  # never take a zero-length step: fire instead
                     if self._fire_due():
                         return n
