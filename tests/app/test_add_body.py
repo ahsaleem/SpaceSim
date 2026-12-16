@@ -193,3 +193,19 @@ def test_free_vector_parses_units():
     assert list(parse_vector(["5 km/s", "0", "100 m/s"], "km/s")) == [5e3, 0, 100]
     with pytest.raises(ValueError):
         parse_vector(["x", "0", "0"], "km")
+
+
+def test_central_from_text_reads_units_and_validates():
+    import pytest
+
+    from spacesim.app.add_body import central_from_text
+
+    c = central_from_text("Mars", "0.107", "Earth masses", "3389.5 km", "km", "24.6", "mars.jpg")
+    assert c.name == "Mars" and c.texture == "mars.jpg"
+    assert c.mass == pytest.approx(0.107 * 5.972e24, rel=1e-3)
+    assert c.radius == pytest.approx(3.3895e6) and c.rotation_period == pytest.approx(24.6 * 3600)
+    assert central_from_text("X", "1", "kg", "1", "m", "0", None).rotation_period == 0.0
+    assert central_from_text("X", "1", "kg", "1", "m", "2 d", None).rotation_period == 2 * 86400
+    for bad in (("", "1", "1", "0"), ("X", "0", "1", "0"), ("X", "1", "-1", "0"), ("X", "1", "1", "-3")):
+        with pytest.raises(ValueError):
+            central_from_text(bad[0], bad[1], "kg", bad[2], "m", bad[3], None)

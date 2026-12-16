@@ -8,8 +8,8 @@ from pathlib import Path
 import moderngl
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import add_body_dialog, commands, panels
-from spacesim.app.state import AppState
+from spacesim.app import add_body_dialog, commands, dialogs, new_sim_dialog, panels
+from spacesim.app.state import AppState, Pending
 from spacesim.app.viewport import Viewport
 from spacesim.core.scenario import load_scenario
 from spacesim.paths import SCENARIO_DIR
@@ -66,6 +66,13 @@ def main(argv: list[str] | None = None) -> int:
         gl["viewport"] = Viewport(Renderer(moderngl.create_context()))
 
     def per_frame() -> None:
+        runner = hello_imgui.get_runner_params()
+        if runner.app_shall_exit and not dialogs.quit_approved():
+            # window close button (or anything else): ask first if there are unsaved changes
+            runner.app_shall_exit = False
+            dialogs.act(state, Pending.QUIT)
+        new_sim_dialog.draw_unsaved(state)
+        new_sim_dialog.draw_new(state)
         add_body_dialog.draw(state)
         panels.draw_remove_dialog(state)
         panels.draw_settings_dialog(state)
@@ -75,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         commands.sync_after_world_change(state)
         frame["n"] += 1
         if args.frames is not None and frame["n"] >= args.frames:
-            hello_imgui.get_runner_params().app_shall_exit = True
+            dialogs.perform(state, Pending.QUIT)
 
     params = hello_imgui.RunnerParams()
     params.app_window_params.window_title = "SpaceSim"

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from spacesim.app.orbit_draft import OrbitDraft
-from spacesim.app.session import unique_name
+from spacesim.app.session import CentralBody, unique_name
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.kepler import OrbitalElements, state_to_elements
@@ -237,3 +237,34 @@ class AddBodyDraft:
             rotation_period=self.rotation_period,
             emits_light=self.kind is BodyKind.STAR,
         )
+
+
+def central_from_text(
+    name: str,
+    mass_text: str,
+    mass_unit: str,
+    radius_text: str,
+    radius_unit: str,
+    day_text: str,
+    texture: str | None,
+) -> CentralBody:
+    """The New simulation dialog's Single planet fields as SI. Raises ValueError naming the field.
+
+    Day length is read in hours unless it carries a unit; 0 means no spin.
+    """
+    name = name.strip()
+    if not name:
+        raise ValueError("planet name must not be empty")
+    try:
+        mass = parse_amount(mass_text, MASS_UNITS, mass_unit, "kg")
+        radius = parse_amount(radius_text, RADIUS_UNITS, radius_unit, "m")
+        day = parse_quantity(day_text, "h")
+    except ValueError as err:
+        raise ValueError(f"planet: {err}") from None
+    if not mass > 0:
+        raise ValueError("planet mass must be > 0")
+    if not radius > 0:
+        raise ValueError("planet radius must be > 0")
+    if day < 0:
+        raise ValueError("day length must be >= 0")
+    return CentralBody(name, mass, radius, day, texture)

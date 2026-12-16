@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from spacesim.app import commands
-from spacesim.app.state import AppState
+from spacesim.app.state import AppState, Pending
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.scenario import Scenario, load_scenario, loads_scenario
 from spacesim.core.simulation import Simulation
@@ -130,3 +132,24 @@ def new_simulation(
     _install(state, scenario, None)
     commands.focus_default(state)
     state.status = f"New simulation: {name}"
+
+
+def request(state: AppState, action: Pending) -> bool:
+    """True if `action` may run now; with unsaved changes it is held in `state.pending` instead."""
+    if not state.dirty:
+        return True
+    state.pending = action
+    return False
+
+
+def resolve(
+    state: AppState, choice: Literal["save", "discard", "cancel"], save_fn: Callable[[AppState], None]
+) -> Pending | None:
+    """Apply the prompt's answer; returns the action to run now, if any. Clears `state.pending`."""
+    action, state.pending = state.pending, None
+    if choice == "cancel":
+        return None
+    if choice == "save":
+        save_fn(state)
+        return action if not state.dirty else None
+    return action

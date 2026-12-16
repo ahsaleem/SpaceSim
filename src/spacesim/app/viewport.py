@@ -8,7 +8,7 @@ from imgui_bundle import imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, panels, session
 from spacesim.app.hierarchy_view import focus_choices
-from spacesim.app.state import AppState
+from spacesim.app.state import AppState, Pending
 from spacesim.render.renderer import Renderer
 
 CLICK_SLOP_PX = 4.0  # a press that moves less than this before release is a click
@@ -108,7 +108,9 @@ class Viewport:
             elif pressed(Key.s, False):
                 dialogs.save(state)
             elif pressed(Key.o, False):
-                dialogs.open_dialog(state)
+                dialogs.act(state, Pending.OPEN)
+            elif pressed(Key.n, False):
+                dialogs.act(state, Pending.NEW)
             elif pressed(Key.r, False):
                 session.reset_to_start(state)
             return

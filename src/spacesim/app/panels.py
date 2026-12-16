@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from imgui_bundle import hello_imgui, imgui
+from imgui_bundle import imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, session
 from spacesim.app.format import (
@@ -18,7 +18,7 @@ from spacesim.app.format import (
 )
 from spacesim.app.hierarchy_view import Node, chunk_children, remove_message, tree
 from spacesim.app.orbit_preview import PreviewView
-from spacesim.app.state import AppState
+from spacesim.app.state import AppState, Pending
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
 from spacesim.core.bodies import Body
 from spacesim.core.hierarchy import osculating_elements
@@ -386,15 +386,17 @@ def _simulation_menu(state: AppState) -> None:
 
 def menu_bar(state: AppState) -> None:
     if imgui.begin_menu("File"):
+        if imgui.menu_item("New...", "Ctrl+N", False)[0]:
+            dialogs.act(state, Pending.NEW)
         if imgui.menu_item("Open...", "Ctrl+O", False)[0]:
-            dialogs.open_dialog(state)
+            dialogs.act(state, Pending.OPEN)
         if imgui.menu_item("Save", "Ctrl+S", False)[0]:
             dialogs.save(state)
         if imgui.menu_item("Save As...", "", False)[0]:
             dialogs.save_as_dialog(state)
         imgui.separator()
         if imgui.menu_item("Quit", "", False)[0]:
-            hello_imgui.get_runner_params().app_shall_exit = True
+            dialogs.act(state, Pending.QUIT)
         imgui.end_menu()
     if imgui.begin_menu("Bodies"):
         _bodies_menu(state)

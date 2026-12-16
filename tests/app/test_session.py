@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from spacesim.app import commands, session
+from spacesim.app.session import Pending
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.kepler import OrbitalElements
@@ -152,3 +153,39 @@ def test_start_paused_survives_save_load_and_new_and_reset():
     s.scenario.simulation.paused = False
     session.reset_to_start(s)
     assert s.scenario.simulation.paused
+
+
+def _dirty_state():
+    s = _state()
+    s.mark_dirty()
+    return s
+
+
+def test_request_runs_immediately_when_clean():
+    s = _state()
+    assert session.request(s, Pending.NEW) is True
+    assert s.pending is None
+
+
+def test_request_defers_when_dirty_and_discard_returns_action():
+    s = _dirty_state()
+    assert session.request(s, Pending.QUIT) is False
+    assert s.pending is Pending.QUIT
+    assert session.resolve(s, "discard", lambda st: None) is Pending.QUIT
+    assert s.pending is None
+
+
+def test_save_choice_returns_action_only_if_save_succeeded():
+    s = _dirty_state()
+    session.request(s, Pending.OPEN)
+    assert session.resolve(s, "save", lambda st: None) is None  # Save As cancelled: still dirty
+    assert s.pending is None
+    session.request(s, Pending.OPEN)
+    assert session.resolve(s, "save", lambda st: st.take_snapshot()) is Pending.OPEN
+
+
+def test_cancel_returns_none_and_clears_pending():
+    s = _dirty_state()
+    session.request(s, Pending.NEW)
+    assert session.resolve(s, "cancel", lambda st: None) is None
+    assert s.pending is None and s.dirty
