@@ -6,8 +6,9 @@ from collections.abc import Callable
 
 import numpy as np
 
+from spacesim.core.belts import sync_belt_mu
 from spacesim.core.collisions import resolve_collisions
-from spacesim.core.events import Event
+from spacesim.core.events import Event, Notice
 from spacesim.core.integrators import leapfrog
 from spacesim.core.maneuvers import apply_burn
 from spacesim.core.perturbations import drag_timescale, j2_potential_energy
@@ -31,6 +32,13 @@ def encounter_timescale(world: World) -> float:
         t = np.sqrt(r**3 / mu_pair)
     t[r == 0] = np.inf  # self-pairs
     return float(t.min())
+
+
+def drain_notices(sim: "Simulation") -> None:
+    """Move the world's pending notice texts into sim.events as Notices."""
+    world = sim.world
+    sim.events.extend(Notice(world.time, text) for text in world.pending_notices)
+    world.pending_notices.clear()
 
 
 class Simulation:
@@ -77,6 +85,8 @@ class Simulation:
         leapfrog(self.world, dt, self.softening, self._perturbations)
         self.world.time += dt
         self.events.extend(resolve_collisions(self.world, burnup=self._perturbations))
+        sync_belt_mu(self.world)
+        drain_notices(self)
 
     def next_dt(self, remaining: float) -> float:
         """Substep length: max_dt normally; during close encounters eta times the dynamical time.

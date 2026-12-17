@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from spacesim.core.belts import reparent_belts
 from spacesim.core.bodies import BodyKind
 from spacesim.core.perturbations import BURNUP_ALTITUDE
 from spacesim.core.world import World
@@ -78,6 +79,7 @@ def resolve_collisions(world: World, burnup: bool = False) -> list[CollisionEven
         for child in world.children_of(absorbed.id):
             if child.id != absorber.id:
                 child.parent_id = absorber.id  # moons of a swallowed planet now orbit the absorber
+        reparent_belts(world, absorbed.id, absorber.id)  # before remove() would drop them
         world.remove(absorbed.id)
         gone.add(absorbed.id)
         events.append(
