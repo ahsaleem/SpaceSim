@@ -10,6 +10,8 @@ radius = "6371 km"
 texture = "earth_day.jpg"
 rotation_period = "86164 s"
 color = [0.3, 0.5, 1.0]
+j2 = 1.08263e-3
+atmosphere = true
 
 [[body]]
 name = "Moon"

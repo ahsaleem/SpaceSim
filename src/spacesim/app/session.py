@@ -10,7 +10,7 @@ from typing import Literal
 
 from spacesim.app import commands
 from spacesim.app.state import AppState, Pending
-from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.bodies import EARTH_J2, Body, BodyKind
 from spacesim.core.scenario import Scenario, load_scenario, loads_scenario
 from spacesim.core.simulation import Simulation
 from spacesim.core.units import M_EARTH
@@ -33,6 +33,8 @@ class CentralBody:
     radius: float = 6.371e6
     rotation_period: float = 86164.1
     texture: str | None = "earth_day.jpg"
+    j2: float = EARTH_J2
+    atmosphere: bool = True
 
 
 def is_bundled(path: Path | None) -> bool:
@@ -131,6 +133,8 @@ def new_simulation(
                     radius=c.radius,
                     texture=c.texture,
                     rotation_period=c.rotation_period,
+                    j2=c.j2,
+                    atmosphere=c.atmosphere,
                 ),
                 [0.0, 0.0, 0.0],
                 [0.0, 0.0, 0.0],

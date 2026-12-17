@@ -197,3 +197,21 @@ def test_cancel_returns_none_and_clears_pending():
     session.request(s, Pending.NEW)
     assert session.resolve(s, "cancel", lambda st: None) is None
     assert s.pending is None and s.dirty
+
+
+def test_single_planet_template_earth_physics():
+    from spacesim.core.bodies import EARTH_J2
+
+    s = _state()
+    session.new_simulation(s, session.Template.SINGLE_PLANET, "Earth only")
+    (b,) = s.scenario.simulation.world.bodies
+    assert b.j2 == EARTH_J2 and b.atmosphere is True
+
+
+def test_custom_central_body_has_no_j2():
+    from spacesim.app.add_body import central_from_text
+
+    c = central_from_text("Mars", "6.417e23", "kg", "3389.5", "km", "1.03", None)
+    assert c.j2 == 0.0 and c.atmosphere is False
+    earth = central_from_text("Earth", "1", "Earth masses", "1", "km", "1", None)
+    assert earth.j2 > 0 and earth.atmosphere is True

@@ -10,7 +10,7 @@ import numpy as np
 from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.session import CentralBody, unique_name
 from spacesim.app.state import AppState
-from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
+from spacesim.core.bodies import EARTH_J2, Body, BodyKind, schwarzschild_radius
 from spacesim.core.kepler import OrbitalElements, state_to_elements
 from spacesim.core.units import AU, M_EARTH, M_MOON, M_SUN, G, parse_quantity
 from spacesim.core.world import World
@@ -316,4 +316,7 @@ def central_from_text(
         raise ValueError("planet radius must be > 0")
     if day < 0:
         raise ValueError("day length must be >= 0")
-    return CentralBody(name, mass, radius, day, texture)
+    earth = name == "Earth"
+    return CentralBody(
+        name, mass, radius, day, texture, j2=EARTH_J2 if earth else 0.0, atmosphere=earth
+    )
