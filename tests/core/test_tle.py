@@ -160,3 +160,21 @@ def test_tle_drag_default_for_nonpositive_bstar():
     from spacesim.core.tle import tle_drag
 
     assert tle_drag(_iss()) == 0.01
+
+
+def test_tle_drag_caps_huge_bstar():
+    from spacesim.core.bodies import MAX_DRAG
+    from spacesim.core.tle import tle_drag
+
+    assert tle_drag(_with_bstar(" 99999 9")) == MAX_DRAG
+
+
+@pytest.mark.parametrize("bstar", [0.0, -1e-4, float("nan"), float("inf"), float("-inf")])
+def test_tle_drag_default_for_unusable_bstar(bstar, monkeypatch):
+    from types import SimpleNamespace
+
+    from spacesim.core import tle
+    from spacesim.core.perturbations import DEFAULT_DRAG
+
+    monkeypatch.setattr(tle, "_satrec", lambda rec: SimpleNamespace(bstar=bstar))
+    assert tle.tle_drag(_iss()) == DEFAULT_DRAG

@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 from sgp4.api import Satrec, jday
 
+from spacesim.core.bodies import MAX_DRAG
 from spacesim.core.perturbations import DEFAULT_DRAG
 from spacesim.core.units import DEG
 
@@ -155,10 +156,13 @@ def tle_state(rec: TleRecord, when: datetime) -> tuple[np.ndarray, np.ndarray]:
 
 
 def tle_drag(rec: TleRecord) -> float:
-    """Ballistic coefficient Cd*A/m (m^2/kg) from B*, or DEFAULT_DRAG if B* is not positive."""
+    """Ballistic coefficient Cd*A/m (m^2/kg) from B*, capped at MAX_DRAG.
+
+    DEFAULT_DRAG if B* is not positive and finite.
+    """
     bstar = _satrec(rec).bstar
     if math.isfinite(bstar) and bstar > 0:
-        return 2.0 * bstar / 0.15696615
+        return min(2.0 * bstar / 0.15696615, MAX_DRAG)
     return DEFAULT_DRAG
 
 
