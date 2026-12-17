@@ -237,8 +237,8 @@ def draw(state: AppState) -> None:
     else:
         imgui.text_colored(ERROR_COLOR, "This scenario has no planet to orbit")
     imgui.text_wrapped(
-        "Imported satellites follow plain gravity (no drag or J2), so they drift from their "
-        "real positions over days."
+        "Imported satellites feel Earth's J2 and a simple atmosphere, so they stay near "
+        "their real tracks for days but slowly drift."
     )
     if state.scenario.epoch is None:
         imgui.text_wrapped(

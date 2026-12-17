@@ -129,23 +129,23 @@ def test_apply_settings_validates_and_applies():
     s = _state()
     sim = s.scenario.simulation
     s.dirty = False
-    session.apply_settings(s, "Renamed", 5.0, 100, True, False)
+    session.apply_settings(s, "Renamed", 5.0, 100, True, False, True)
     assert (s.scenario.name, sim.max_dt, sim.max_substeps) == ("Renamed", 5.0, 100)
     assert s.scenario.start_paused and s.dirty
     with pytest.raises(ValueError, match="max step"):
-        session.apply_settings(s, "x", 0.0, 100, False, False)
+        session.apply_settings(s, "x", 0.0, 100, False, False, True)
     with pytest.raises(ValueError, match="max substeps"):
-        session.apply_settings(s, "x", 5.0, 0, False, False)
+        session.apply_settings(s, "x", 5.0, 0, False, False, True)
     with pytest.raises(ValueError, match="name"):
-        session.apply_settings(s, "  ", 5.0, 100, False, False)
+        session.apply_settings(s, "  ", 5.0, 100, False, False, True)
     assert sim.max_dt == 5.0 and s.scenario.name == "Renamed"  # failures change nothing
 
 
 def test_apply_settings_sets_pause_before_burn():
     s = _state()
-    session.apply_settings(s, "N", 10.0, 500, False, True)
+    session.apply_settings(s, "N", 10.0, 500, False, True, True)
     assert s.scenario.simulation.pause_before_burn
-    session.apply_settings(s, "N", 10.0, 500, False, False)
+    session.apply_settings(s, "N", 10.0, 500, False, False, True)
     assert not s.scenario.simulation.pause_before_burn
 
 
@@ -153,7 +153,7 @@ def test_start_paused_survives_save_load_and_new_and_reset():
     from spacesim.core.scenario import dumps_scenario, loads_scenario
 
     s = _state()
-    session.apply_settings(s, "P", 10.0, 500, True, False)
+    session.apply_settings(s, "P", 10.0, 500, True, False, True)
     again = loads_scenario(dumps_scenario(s.scenario))
     assert again.start_paused and again.simulation.paused
     assert "start_paused" not in dumps_scenario(_state().scenario)
@@ -215,3 +215,16 @@ def test_custom_central_body_has_no_j2():
     assert c.j2 == 0.0 and c.atmosphere is False
     earth = central_from_text("Earth", "1", "Earth masses", "1", "km", "1", None)
     assert earth.j2 > 0 and earth.atmosphere is True
+
+
+def test_settings_toggle_perturbations_invalidates():
+    s = _state()
+    sim = s.scenario.simulation
+    _ = sim.world.j2  # warm the cache
+    assert sim.perturbations
+    s.dirty = False
+    session.apply_settings(s, "N", 10.0, 500, False, False, False)
+    assert not sim.perturbations and s.dirty
+    assert not sim.world._arrays  # cached accelerations dropped
+    session.apply_settings(s, "N", 10.0, 500, False, False, True)
+    assert sim.perturbations

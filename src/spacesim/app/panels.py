@@ -29,7 +29,7 @@ from spacesim.app.settings import (
 )
 from spacesim.app.state import AppState, Pending
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
-from spacesim.core.bodies import Body
+from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind
 from spacesim.core.hierarchy import osculating_elements
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
@@ -236,6 +236,56 @@ def _day_length_field(state: AppState, body: Body) -> None:
         imgui.text_colored(ERROR_COLOR, _day_edit["error"])
 
 
+_physics_edit: dict = {"body_id": None, "field": None, "text": None, "error": ""}
+
+
+def _physics_text_field(state: AppState, body: Body, field: str, label: str, value: float, tip: str) -> None:
+    """A plain-number Physics field, committed on Enter or focus loss; errors show inline."""
+    if _physics_edit["body_id"] != body.id:
+        _physics_edit.update(body_id=body.id, field=None, text=None, error="")
+    editing = _physics_edit["field"] == field and _physics_edit["text"] is not None
+    shown = _physics_edit["text"] if editing else f"{value:.6g}"
+    imgui.set_next_item_width(100)
+    entered, text = imgui.input_text(label, shown, imgui.InputTextFlags_.enter_returns_true)
+    if imgui.is_item_active():
+        _physics_edit.update(field=field, text=text)
+    if entered or imgui.is_item_deactivated_after_edit():
+        try:
+            number = float(text.strip())
+            if not math.isfinite(number):
+                raise ValueError(f"{label} must be a finite number")
+            commands.set_physics(state, body.id, **{field: number})
+            _physics_edit["error"] = ""
+        except ValueError as err:
+            _physics_edit["error"] = f"{label}: {err}" if "could not convert" in str(err) else str(err)
+        _physics_edit.update(field=None, text=None)
+    if imgui.is_item_hovered():
+        imgui.set_tooltip(tip)
+    if _physics_edit["field"] in (None, field) and _physics_edit["error"]:
+        imgui.text_colored(ERROR_COLOR, _physics_edit["error"])
+
+
+def _physics_section(state: AppState, body: Body) -> None:
+    is_particle = body.kind in TEST_PARTICLE_KINDS
+    if not is_particle and body.kind is BodyKind.BLACK_HOLE:
+        return
+    if not imgui.collapsing_header("Physics", imgui.TreeNodeFlags_.default_open):
+        return
+    if is_particle:
+        _physics_text_field(
+            state, body, "drag", "Drag (Cd*A/m)", body.drag,
+            "Ballistic coefficient in m^2/kg. 0 = no drag. Only felt near a planet with an atmosphere",
+        )
+        return
+    _physics_text_field(
+        state, body, "j2", "J2", body.j2,
+        "Oblateness coefficient (Earth 0.00108263). 0 = perfectly round",
+    )
+    changed, on = imgui.checkbox("Atmosphere", body.atmosphere)
+    if changed:
+        commands.set_physics(state, body.id, atmosphere=on)
+
+
 def _appearance_section(state: AppState, body: Body) -> None:
     if not imgui.collapsing_header("Appearance", imgui.TreeNodeFlags_.default_open):
         return
@@ -289,6 +339,7 @@ def inspector_panel(state: AppState) -> None:
     _overview(state, body)
     _orbit_section(state, body)
     engine_section(state, body)
+    _physics_section(state, body)
     _appearance_section(state, body)
     imgui.separator()
     if imgui.button("Focus"):
@@ -336,6 +387,7 @@ def request_settings(state: AppState) -> None:
         substeps=sim.max_substeps,
         start_paused=state.scenario.start_paused,
         pause_before_burn=sim.pause_before_burn,
+        perturbations=sim.perturbations,
         error="",
     )
 
@@ -354,6 +406,7 @@ def _apply_settings_draft(state: AppState) -> bool:
             _settings["substeps"],
             _settings["start_paused"],
             _settings["pause_before_burn"],
+            _settings["perturbations"],
         )
     except ValueError as err:
         _settings["error"] = str(err)
@@ -378,6 +431,9 @@ def draw_settings_dialog(state: AppState) -> None:
     _, _settings["pause_before_burn"] = imgui.checkbox(
         "Pause before each burn", _settings["pause_before_burn"]
     )
+    _, _settings["perturbations"] = imgui.checkbox("Drag and J2", _settings["perturbations"])
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("Atmospheric drag and planet oblateness (J2) on satellites and asteroids")
     if _settings["error"]:
         imgui.text_colored(ERROR_COLOR, _settings["error"])
     if imgui.button("OK") and _apply_settings_draft(state):

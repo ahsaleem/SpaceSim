@@ -555,3 +555,33 @@ def test_node_dv_rejects_huge_delta_v(state):
     commands.add_node(state, iss.id, NodeAt.IN, 600.0)
     with pytest.raises(ValueError, match="10,000 km/s"):
         commands.set_node_dv(state, iss.id, iss.maneuvers[0], 1e200, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"drag": float("nan")},
+        {"drag": -1.0},
+        {"drag": 101.0},
+        {"j2": -1.0},
+        {"j2": float("inf")},
+    ],
+)
+def test_set_physics_rejects_bad_values_without_change(state, kwargs):
+    earth = w(state).find("Earth")
+    before = (earth.j2, earth.atmosphere, earth.drag)
+    state.dirty = False
+    with pytest.raises(ValueError):
+        commands.set_physics(state, earth.id, **kwargs)
+    assert (earth.j2, earth.atmosphere, earth.drag) == before
+    assert not state.dirty
+
+
+def test_set_physics_valid_marks_dirty_and_invalidates(state):
+    earth = w(state).find("Earth")
+    _ = w(state).j2  # warm the cache
+    state.dirty = False
+    commands.set_physics(state, earth.id, j2=2e-3, atmosphere=False, drag=5.0)
+    assert (earth.j2, earth.atmosphere, earth.drag) == (2e-3, False, 5.0)
+    assert state.dirty
+    assert w(state).j2[w(state).index_of(earth.id)] == 2e-3

@@ -97,6 +97,7 @@ def apply_settings(
     max_substeps: int,
     start_paused: bool,
     pause_before_burn: bool,
+    perturbations: bool,
 ) -> None:
     """Apply the Settings dialog. Raises ValueError naming the field; on error nothing changes."""
     name = name.strip()
@@ -111,6 +112,7 @@ def apply_settings(
     sim.max_dt = max_dt
     sim.max_substeps = max_substeps
     sim.pause_before_burn = pause_before_burn
+    sim.perturbations = perturbations
     state.scenario.start_paused = start_paused
     state.mark_dirty()
 
