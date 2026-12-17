@@ -134,3 +134,34 @@ def test_prediction_matches_live_with_perturbations():
     row = live.world.index_of(sat)
     expected = live.world.pos[row] - live.world.pos[0]
     assert np.array_equal(path.offsets[k], expected)
+
+
+def test_iss_tracks_sgp4_better_with_perturbations():
+    from datetime import timedelta
+
+    from spacesim.core.tle import parse_tle_text, tle_drag, tle_epoch, tle_state
+
+    iss = (
+        "ISS (ZARYA)\n"
+        "1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927\n"
+        "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537\n"
+    )
+    rec = parse_tle_text(iss)[0][0]
+    epoch = tle_epoch(rec)
+    r0, v0 = tle_state(rec, epoch)
+    t_end = 3 * DAY
+    r_ref, _ = tle_state(rec, epoch + timedelta(seconds=t_end))
+
+    def final_error(perturbations):
+        w = World()
+        w.add(Body("Earth", BodyKind.PLANET, M_EARTH, R_EARTH, j2=EARTH_J2, atmosphere=True,
+                   rotation_period=86164.1), [0, 0, 0], [0, 0, 0])
+        sat = w.add(Body("ISS", BodyKind.SATELLITE, 1.0, drag=tle_drag(rec)), r0, v0)
+        Simulation(w, max_dt=10.0, perturbations=perturbations).run_until(t_end, 10**6)
+        return float(np.linalg.norm(w.pos[w.index_of(sat)] - r_ref))
+
+    err_on = final_error(True)
+    err_off = final_error(False)
+    print(f"ISS 3-day error vs SGP4: perturbed {err_on / 1e3:.1f} km, plain {err_off / 1e3:.1f} km")
+    assert err_on < 200e3
+    assert err_off >= 10 * err_on

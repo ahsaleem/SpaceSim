@@ -367,3 +367,13 @@ def test_result_slot_older_dialog_open_never_replaces_newer():
     assert slot.take(new) == (1, "current")
     assert slot.post(old, 1, "x", opened=1) and slot.post(new, 1, "y", opened=2)
     assert slot.take(old) is None and slot.take(new) == (1, "y")
+
+
+def test_import_sets_drag():
+    from spacesim.core.tle import tle_drag
+
+    s = _state()
+    recs = _iss()
+    rep = import_records(s, recs, default_parent(s.scenario.simulation.world))
+    world = s.scenario.simulation.world
+    assert world.bodies[world.index_of(rep.added[0])].drag == tle_drag(recs[0])

@@ -12,7 +12,14 @@ from datetime import timedelta
 from spacesim.app.add_body import KIND_DEFAULTS
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body, BodyKind
-from spacesim.core.tle import TleError, TleRecord, equatorial_to_ecliptic, tle_epoch, tle_state
+from spacesim.core.tle import (
+    TleError,
+    TleRecord,
+    equatorial_to_ecliptic,
+    tle_drag,
+    tle_epoch,
+    tle_state,
+)
 from spacesim.core.world import World
 
 CELESTRAK_GROUPS = {
@@ -112,7 +119,7 @@ def import_records(state: AppState, records: list[TleRecord], parent_id: int) ->
         taken.add(name)
         bodies.append(
             Body(name, BodyKind.SATELLITE, defaults.mass, defaults.radius,
-                 parent_id=parent_id, color=defaults.color)
+                 parent_id=parent_id, color=defaults.color, drag=tle_drag(rec))
         )  # fmt: skip
         pos.append(parent_pos + r)
         vel.append(parent_vel + v)
