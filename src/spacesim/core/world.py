@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
+from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind, schwarzschild_radius
 
 
 class World:
@@ -147,4 +147,39 @@ class World:
     def radius(self) -> np.ndarray:
         return self._cached(
             "radius", lambda: np.array([b.radius for b in self.bodies], dtype=np.float64)
+        )
+
+    @property
+    def j2(self) -> np.ndarray:
+        return self._cached("j2", lambda: np.array([b.j2 for b in self.bodies], dtype=np.float64))
+
+    @property
+    def pole(self) -> np.ndarray:
+        return self._cached(
+            "pole", lambda: np.array([b.pole for b in self.bodies], dtype=np.float64).reshape(-1, 3)
+        )
+
+    @property
+    def atmosphere(self) -> np.ndarray:
+        return self._cached("atmosphere", lambda: np.array([b.atmosphere for b in self.bodies], dtype=bool))
+
+    @property
+    def drag(self) -> np.ndarray:
+        return self._cached("drag", lambda: np.array([b.drag for b in self.bodies], dtype=np.float64))
+
+    @property
+    def spin(self) -> np.ndarray:
+        """Angular rate in rad/s (0 when the body does not spin)."""
+        return self._cached(
+            "spin",
+            lambda: np.array(
+                [2 * np.pi / b.rotation_period if b.rotation_period > 0 else 0.0 for b in self.bodies],
+                dtype=np.float64,
+            ),
+        )
+
+    @property
+    def test_particle(self) -> np.ndarray:
+        return self._cached(
+            "test_particle", lambda: np.array([b.kind in TEST_PARTICLE_KINDS for b in self.bodies], dtype=bool)
         )

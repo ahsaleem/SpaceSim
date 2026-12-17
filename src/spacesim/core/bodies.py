@@ -1,5 +1,6 @@
 """Body metadata. Positions and velocities live on World, not here."""
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -20,6 +21,11 @@ class BodyKind(StrEnum):
 TEST_PARTICLE_KINDS = frozenset({BodyKind.SATELLITE, BodyKind.ASTEROID})
 
 
+EARTH_J2 = 1.08263e-3
+MAX_DRAG = 100.0  # m^2/kg
+MAX_J2 = 0.1
+
+
 def schwarzschild_radius(mass: float) -> float:
     return 2 * G * mass / C**2
 
@@ -38,6 +44,10 @@ class Body:
     id: int = -1  # assigned by World.add
     engine: Engine | None = None
     maneuvers: list[Maneuver] = field(default_factory=list)  # sorted by time
+    j2: float = 0.0  # oblateness coefficient, dimensionless
+    pole: tuple[float, float, float] = (0.0, 0.0, 1.0)  # spin axis, normalised on creation
+    atmosphere: bool = False  # exerts drag on test particles
+    drag: float = 0.0  # Cd*A/m in m^2/kg; used when this body is a test particle
 
     def __post_init__(self) -> None:
         self.kind = BodyKind(self.kind)
@@ -52,6 +62,15 @@ class Body:
                 raise ValueError(f"body '{self.name}': only satellites and asteroids can have an engine")
             if self.engine.propellant >= self.mass:
                 raise ValueError(f"body '{self.name}': propellant must be less than the body's mass")
+        if not (math.isfinite(self.j2) and 0.0 <= self.j2 < MAX_J2):
+            raise ValueError(f"body '{self.name}': j2 must be in [0, {MAX_J2}), got {self.j2}")
+        if not (math.isfinite(self.drag) and 0.0 <= self.drag <= MAX_DRAG):
+            raise ValueError(f"body '{self.name}': drag must be in [0, {MAX_DRAG:g}] m^2/kg, got {self.drag}")
+        pole = tuple(float(c) for c in self.pole)
+        norm = math.hypot(*pole) if len(pole) == 3 and all(map(math.isfinite, pole)) else 0.0
+        if norm == 0.0:
+            raise ValueError(f"body '{self.name}': pole must be a finite, non-zero 3-vector, got {self.pole}")
+        self.pole = (pole[0] / norm, pole[1] / norm, pole[2] / norm)
         self.maneuvers = sorted(self.maneuvers, key=lambda m: m.time)
 
     @property
