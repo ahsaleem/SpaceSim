@@ -9,11 +9,13 @@ from importlib.resources import files
 import moderngl
 import numpy as np
 
+from spacesim.core import belts as belt_core
 from spacesim.core.bodies import BodyKind
 from spacesim.core.hierarchy import orbit_reference
 from spacesim.core.kepler import OrbitalElements, conic_points, state_to_elements
 from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
+from spacesim.render.belt_lod import belt_projected_diameter, rock_alpha
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
 from spacesim.render.lighting import MAX_LIGHTS, LightMode, select_lights
@@ -34,6 +36,11 @@ GHOST_COLOR = (1.0, 0.85, 0.2, 0.9)
 GHOST_POINTS = 256
 LINE_VERTEX_BYTES = 7 * 4  # position (3f) + RGBA (4f)
 LINE_INITIAL_VERTICES = 65536
+BAND_ALPHA = 0.35
+BAND_SEGMENTS = 128
+BAND_RINGS = 8
+BELT_ROCK_SIZE_REF = 0.4  # fraction of a belt's outer radius; see belt.vert
+BELT_INITIAL_ROCKS = 20_000
 PHASE_COLORS = (  # predicted path, by how many burns came before a segment
     (0.75, 0.75, 0.75, 0.8),
     (1.0, 0.6, 0.15, 0.9),
@@ -63,6 +70,24 @@ def model_matrix(centre: np.ndarray, angle: float, radius: float) -> np.ndarray:
     return m
 
 
+def _band_mesh() -> tuple[np.ndarray, np.ndarray]:
+    """Unit annulus: vertices (cos, sin, t), t = 0 inner edge to 1 outer edge; triangle indices."""
+    ang = np.linspace(0.0, 2.0 * math.pi, BAND_SEGMENTS, endpoint=False)
+    t = np.linspace(0.0, 1.0, BAND_RINGS + 1)
+    verts = np.empty((BAND_RINGS + 1, BAND_SEGMENTS, 3), dtype="f4")
+    verts[..., 0] = np.cos(ang)
+    verts[..., 1] = np.sin(ang)
+    verts[..., 2] = t[:, None]
+    k = np.arange(BAND_SEGMENTS)
+    nxt = (k + 1) % BAND_SEGMENTS
+    quads = []
+    for ring in range(BAND_RINGS):
+        a, b = ring * BAND_SEGMENTS + k, ring * BAND_SEGMENTS + nxt
+        c, d = a + BAND_SEGMENTS, b + BAND_SEGMENTS
+        quads.append(np.stack([a, b, c, b, d, c], axis=1).ravel())
+    return verts.reshape(-1, 3), np.concatenate(quads).astype("u4")
+
+
 @dataclass
 class Ghost:
     """A draft orbit drawn dashed around its parent while the user edits it."""
@@ -86,6 +111,7 @@ def dash(points: np.ndarray, closed: bool) -> np.ndarray:
 @dataclass
 class RenderOptions:
     show_orbits: bool = True
+    show_belts: bool = True
     show_trails: bool = True
     min_px: float = 4.0
     exaggerate: bool = True  # if False, min_px is treated as 0
@@ -137,6 +163,25 @@ class Renderer:
         self._line_vao: moderngl.VertexArray | None = None
         self._grow_lines(LINE_INITIAL_VERTICES)
 
+        self._belt_prog = ctx.program(
+            vertex_shader=_shader("belt.vert"), fragment_shader=_shader("belt.frag")
+        )
+        self._band_prog = ctx.program(
+            vertex_shader=_shader("band.vert"), fragment_shader=_shader("band.frag")
+        )
+        self._set(self._belt_prog, "u_fcoef", FCOEF)
+        self._set(self._band_prog, "u_fcoef", FCOEF)
+        ring, ring_idx = _band_mesh()
+        self._band_vbo = ctx.buffer(ring.tobytes())
+        self._band_ibo = ctx.buffer(ring_idx.tobytes())
+        self._band_vao = ctx.vertex_array(
+            self._band_prog, [(self._band_vbo, "3f", "in_ring")], self._band_ibo
+        )
+        self._rock_capacity = 0
+        self._rock_vbo: moderngl.Buffer | None = None
+        self._rock_vao: moderngl.VertexArray | None = None
+        self._grow_rocks(BELT_INITIAL_ROCKS)
+
         self._size: tuple[int, int] | None = None
         self._color: moderngl.Texture | None = None
         self._depth: moderngl.Renderbuffer | None = None
@@ -157,6 +202,15 @@ class Renderer:
         self._line_vao = self.ctx.vertex_array(
             self._line_prog, [(self._line_vbo, "3f 4f", "in_pos", "in_color")]
         )
+
+    def _grow_rocks(self, rocks: int) -> None:
+        """(Re)allocate the one shared rock buffer; belts are packed into it each frame."""
+        for obj in (self._rock_vao, self._rock_vbo):
+            if obj is not None:
+                obj.release()
+        self._rock_capacity = rocks
+        self._rock_vbo = self.ctx.buffer(reserve=rocks * 12, dynamic=True)
+        self._rock_vao = self.ctx.vertex_array(self._belt_prog, [(self._rock_vbo, "3f", "in_pos")])
 
     def _ensure_target(self, w: int, h: int) -> None:
         if self._size == (w, h):
@@ -270,6 +324,8 @@ class Renderer:
             self._set(prog, "u_selected", body.id == selected_id)
             self._sphere.render(moderngl.TRIANGLES)
 
+        if options.show_belts and world.belts:
+            self._draw_belts(world, origin, eye, view, proj, h, options)
         self._draw_lines(
             world, origin, view, proj, options, selected_id, trails, ghost, prediction
         )
@@ -395,13 +451,78 @@ class Renderer:
             else:
                 pos[k, :3] = view[:3, :3] @ light.direction
             colors[k] = light.color
-        prog = self._body_prog
-        if "u_lights" in prog:
-            prog["u_lights"].write(pos.astype("f4").tobytes())
-        if "u_light_colors" in prog:
-            prog["u_light_colors"].write(colors.astype("f4").tobytes())
-        self._set(prog, "u_light_count", len(lights))
-        self._set(prog, "u_ambient", float(options.ambient))
+        for prog in (self._body_prog, self._belt_prog):
+            if "u_lights" in prog:
+                prog["u_lights"].write(pos.astype("f4").tobytes())
+            if "u_light_colors" in prog:
+                prog["u_light_colors"].write(colors.astype("f4").tobytes())
+            self._set(prog, "u_light_count", len(lights))
+            self._set(prog, "u_ambient", float(options.ambient))
+
+    def _draw_belts(self, world, origin, eye, view, proj, h, options) -> None:
+        """Rocks as lit points when the belt looks big, a translucent band when it looks small.
+
+        Belts that are band-only never reach belt_positions, so far belts cost nothing per rock.
+        """
+        rot = view[:3, :3]
+        drawn: list[tuple[object, float, float]] = []  # (belt, rock alpha, band alpha)
+        chunks: list[np.ndarray] = []
+        spans: list[tuple[int, int]] = []
+        total = 0
+        for belt in world.belts:
+            try:
+                centre, _mu = belt_core.parent_state(world, belt)
+            except KeyError:
+                continue
+            centre = centre - origin
+            alpha = rock_alpha(belt_projected_diameter(centre, belt.outer, view, proj, h))
+            drawn.append((belt, centre, alpha))
+            if alpha > 0.0:
+                rel = belt_core.belt_positions(world, belt) - (origin + eye)  # float64, eye-relative
+                chunks.append(rel.astype(np.float32))
+                spans.append((total, len(rel)))
+                total += len(rel)
+            else:
+                spans.append((total, 0))
+
+        ctx = self.ctx
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.DEFAULT_BLENDING
+        if total:
+            if total > self._rock_capacity:
+                self._grow_rocks(max(total, 2 * self._rock_capacity))
+            self._rock_vbo.orphan()
+            self._rock_vbo.write(np.concatenate(chunks).tobytes())
+            prog = self._belt_prog
+            prog["u_rot"].write(to_gl(rot))  # 3x3, column-major
+            prog["u_proj"].write(to_gl(proj))
+            ctx.enable(moderngl.PROGRAM_POINT_SIZE)
+            for (belt, _centre, alpha), (first, count) in zip(drawn, spans, strict=True):
+                if not count:
+                    continue
+                self._set(prog, "u_size_ref", float(belt.outer * BELT_ROCK_SIZE_REF))
+                self._set(prog, "u_color", tuple(float(c) for c in belt.color))
+                self._set(prog, "u_alpha", float(alpha))
+                self._rock_vao.render(moderngl.POINTS, vertices=count, first=first)
+
+        ctx.disable(moderngl.CULL_FACE)
+        self._fbo.depth_mask = False
+        prog = self._band_prog
+        prog["u_proj"].write(to_gl(proj))
+        for belt, centre, alpha in drawn:
+            if alpha >= 1.0:
+                continue
+            c, s = math.cos(belt.tilt), math.sin(belt.tilt)
+            axes = rot @ np.array([[1.0, 0.0], [0.0, c], [0.0, s]])  # plane x, y in view space
+            centre_view = (view @ np.append(centre, 1.0))[:3]
+            self._set(prog, "u_center", tuple(centre_view))
+            self._set(prog, "u_axis_x", tuple(axes[:, 0]))
+            self._set(prog, "u_axis_y", tuple(axes[:, 1]))
+            self._set(prog, "u_inner", float(belt.inner))
+            self._set(prog, "u_outer", float(belt.outer))
+            self._set(prog, "u_color", tuple(float(x) for x in belt.color))
+            self._set(prog, "u_alpha", float((1.0 - alpha) * BAND_ALPHA))
+            self._band_vao.render(moderngl.TRIANGLES)
 
     def _draw_glows(self, glows, view: np.ndarray, proj: np.ndarray) -> None:
         ctx = self.ctx
