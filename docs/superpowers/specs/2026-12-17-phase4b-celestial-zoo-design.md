@@ -49,6 +49,14 @@ Success means opening a bundled scenario, seeing something striking, and being a
    - `solar_system.toml` gains a main asteroid belt (2.1–3.3 AU around the Sun) and Halley's Comet.
 6. **Docs.** A README section and a screenshot, `docs/zoo.png`.
 
+7. **The owner's priority.** The owner reviewed this on 2026-12-17: looking cool without being too intensive matters more than intricate detail or accuracy. Belt rocks are simple rocks.
+   - No J2, no drag, no collisions.
+   - Belts "merge into a small object" from afar. I read this as a level-of-detail rule:
+     - When a belt is small on screen, its rocks fade into one translucent band drawn like a ring, with a radial density profile, and the per-rock maths is skipped entirely.
+     - Rocks are fully drawn when the belt's outer diameter covers more than 600 px on screen.
+     - Only the band is drawn below 200 px.
+     - In between, the two crossfade.
+
 ## Non-goals
 
 - Belt rocks are not N-body particles. They don't feel planets (so there are no Kirkwood gaps), don't collide, and aren't affected by drag or J2.
