@@ -120,7 +120,7 @@ class Predictor:
         self._base_max_dt = sim.max_dt
         self.sim = Simulation(
             world, self._max_dt(now), sim.max_substeps, sim.softening, sim.eta,
-            pause_before_burn=False,
+            pause_before_burn=False, perturbations=sim.perturbations,
         )
         self.path = PredictedPath(craft_id, find_primary(world, craft_id))
         self._steps = 0
