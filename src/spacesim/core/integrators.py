@@ -10,7 +10,7 @@ from spacesim.core.world import World
 def _total_acc(world: World, softening: float, perturb: bool) -> np.ndarray:
     acc = accelerations(world.pos, world.mu, world.massive, softening)
     if perturb:
-        acc = acc + perturbation_accelerations(world, world.pos, world.vel)
+        acc += perturbation_accelerations(world, world.pos, world.vel)
     return acc
 
 

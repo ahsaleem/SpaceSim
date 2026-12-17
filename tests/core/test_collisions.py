@@ -50,3 +50,29 @@ def test_children_of_absorbed_parent_follow_the_absorber():  # review I1
     bh = w.add(Body("BH", "black_hole", 5 * M_SUN, parent_id=star), [1e8, 0, 0], [0, 0, 0])
     resolve_collisions(w)
     assert w.get(planet).parent_id == bh and w.get(bh).parent_id is None
+
+
+def _air_world():
+    w = World()
+    e = w.add(Body("Earth", "planet", M_EARTH, 6.4e6, atmosphere=True), [0, 0, 0], [0, 0, 0])
+    return w, e
+
+
+def test_burnup_ends_test_particles_below_burnup_altitude():
+    from spacesim.core.perturbations import BURNUP_ALTITUDE
+
+    w, e = _air_world()
+    low = w.add(Body("Low", "satellite", 1.0), [6.4e6 + 0.9 * BURNUP_ALTITUDE, 0, 0], [0, 7000, 0])
+    w.add(Body("High", "satellite", 1.0), [-(6.4e6 + 1.1 * BURNUP_ALTITUDE), 0, 0], [0, 7000, 0])
+    w.add(Body("Moonlet", "moon", 1e15, 1e3), [0, 6.4e6 + 0.5 * BURNUP_ALTITUDE, 0], [7000, 0, 0])
+    assert resolve_collisions(w) == []
+    events = resolve_collisions(w, burnup=True)
+    assert [(ev.absorber_id, ev.absorbed_id) for ev in events] == [(e, low)]
+    assert len(w) == 3
+
+
+def test_no_burnup_without_atmosphere():
+    w = World()
+    w.add(Body("Moon", "moon", 7.3e22, 1.7e6), [0, 0, 0], [0, 0, 0])
+    w.add(Body("Low", "satellite", 1.0), [1.7e6 + 10e3, 0, 0], [0, 1600, 0])
+    assert resolve_collisions(w, burnup=True) == []

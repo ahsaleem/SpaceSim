@@ -165,3 +165,34 @@ def test_iss_tracks_sgp4_better_with_perturbations():
     print(f"ISS 3-day error vs SGP4: perturbed {err_on / 1e3:.1f} km, plain {err_off / 1e3:.1f} km")
     assert err_on < 200e3
     assert err_off >= 10 * err_on
+
+
+def test_high_drag_reentry_burns_up_quickly():
+    w, _sat, _ = earth_sat(120e3, atmosphere=True, drag=12.7)
+    sim = Simulation(w, max_dt=10.0)
+    n = sim.run_until(DAY, 20_000)
+    assert n < 20_000
+    hits = [e for e in sim.events if isinstance(e, CollisionEvent)]
+    assert len(hits) == 1 and hits[0].absorber_name == "Earth"
+
+
+def test_no_burnup_when_perturbations_off():
+    w, sat, _ = earth_sat(90e3, atmosphere=True, drag=0.01)
+    sim = Simulation(w, max_dt=1.0, perturbations=False)
+    for _ in range(10):
+        sim.step(1.0)
+    assert w.get(sat) is not None
+    assert not [e for e in sim.events if isinstance(e, CollisionEvent)]
+
+
+def test_drag_cap_skips_trial_steps(monkeypatch):
+    from spacesim.core import simulation
+
+    w, _sat, _ = earth_sat(100e3, atmosphere=True, drag=12.7)
+    sim = Simulation(w, max_dt=10.0)
+    calls = []
+    real = simulation.leapfrog
+    monkeypatch.setattr(simulation, "leapfrog", lambda *a, **k: (calls.append(1), real(*a, **k)))
+    dt = sim.next_dt(1e9)
+    assert dt < 10.0
+    assert calls == []

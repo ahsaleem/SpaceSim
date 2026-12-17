@@ -100,7 +100,7 @@ def test_j2_skipped_near_centre():
 def test_j2_reaction_on_oblate_body_for_massive_target():
     w = earth_world()
     moon_mass = 7.3e22
-    w.add(Body("Moon", BodyKind.MOON, moon_mass, 1.7e6), [3.8e8, 1e7, 5e7], [0, 0, 0])
+    w.add(Body("Moon", BodyKind.MOON, moon_mass, 1.7e6), [3.8e7, 1e7, 5e6], [0, 0, 0])
     a = j2_accelerations(w, w.pos)
     assert np.any(a[1] != 0)
     total = M_EARTH * a[0] + moon_mass * a[1]
@@ -192,3 +192,93 @@ def test_perturbations_vectorised_1000_sats():
         times.append(time.perf_counter() - t0)
     best = min(times)
     assert best < 5e-3
+
+
+def test_drag_fast_path_skips_per_body_work(monkeypatch):
+    from spacesim.core import perturbations
+
+    def boom(_alt):
+        raise AssertionError("density called")
+
+    monkeypatch.setattr(perturbations, "density", boom)
+    w = earth_world()
+    add_sat(w, (R_EARTH + 300e3, 0, 0), (0, 7700, 0), drag=0.0)
+    w.add(Body("Moon", BodyKind.MOON, 7.3e22, 1.7e6), [3.8e8, 0, 0], [0, 1000, 0])
+    a = drag_accelerations(w, None, None)  # must not touch positions or velocities
+    assert a.shape == (3, 3) and np.all(a == 0)
+    airless = earth_world(atmosphere=False)
+    add_sat(airless, (R_EARTH + 300e3, 0, 0), (0, 7700, 0), drag=0.5)
+    assert np.all(drag_accelerations(airless, None, None) == 0)
+
+
+def test_drag_timescale_reads_cached_drag(monkeypatch):
+    from spacesim.core import perturbations
+    from spacesim.core.simulation import Simulation
+
+    w = earth_world()
+    add_sat(w, (R_EARTH + 300e3, 0, 0), (0, 7700, 0))
+    sim = Simulation(w, max_dt=1.0)
+    sim.step(1.0)
+    expected = drag_timescale(w.copy())
+    assert w.drag_cache is not None
+    calls = []
+
+    def counted(*args):
+        calls.append(1)
+        raise AssertionError("drag recomputed")
+
+    monkeypatch.setattr(perturbations, "drag_accelerations", counted)
+    monkeypatch.setattr(perturbations, "density", counted)
+    assert drag_timescale(w) == pytest.approx(expected, rel=1e-6)
+    assert calls == []
+    w.invalidate()
+    assert w.drag_cache is None
+
+
+def test_drag_timescale_ignores_bodies_below_burnup():
+    w = earth_world()
+    add_sat(w, (R_EARTH + 50e3, 0, 0), (0, 7700, 0), drag=1.0)
+    assert np.any(drag_accelerations(w, w.pos, w.vel) != 0)
+    assert drag_timescale(w) == math.inf
+
+
+def pad(w, n):
+    """Add n far-away test particles, so J2 takes its NumPy (large-world) path."""
+    for i in range(n):
+        add_sat(w, (1e12, 1e9 * i, 0))
+    return w
+
+
+@pytest.mark.parametrize("extra", [0, 40])
+def test_j2_exactly_zero_beyond_range(extra):
+    from spacesim.core.perturbations import J2_RANGE
+
+    w = pad(earth_world(), extra)
+    add_sat(w, (0.99 * J2_RANGE * R_EARTH, 0, 1e6))
+    add_sat(w, (1.01 * J2_RANGE * R_EARTH, 0, 1e6))
+    w.add(Body("Moon", BodyKind.MOON, 7.3e22, 1.7e6), [0, 1.2 * J2_RANGE * R_EARTH, 0], [0, 0, 0])
+    a = j2_accelerations(w, w.pos)
+    n = extra
+    assert np.any(a[1 + n] != 0)
+    assert np.all(a[2 + n] == 0) and np.all(a[3 + n] == 0)
+    assert np.all(a[0] == 0)  # no reaction from the far moon
+
+
+def test_j2_small_and_large_paths_agree_bit_for_bit():
+    from spacesim.core.perturbations import SMALL_WORLD
+
+    def build(extra):
+        w = earth_world(pole=(0.1, 0.3, 1.0))
+        w.add(Body("Moon", BodyKind.MOON, 7.3e22, 1.7e6), [3e7, 2e7, 9e6], [0, 0, 0])
+        w.add(Body("Moonlet", BodyKind.MOON, 1e20, 1e5), [-4e7, 1e7, -2e7], [0, 0, 0])
+        add_sat(w, (7e6, 1e6, 2e6))
+        add_sat(w, (-1e6, 2e7, -8e6))
+        return pad(w, extra)
+
+    small, large = build(0), build(SMALL_WORLD)
+    assert len(small) <= SMALL_WORLD < len(large)
+    a_small = j2_accelerations(small, small.pos)
+    a_large = j2_accelerations(large, large.pos)
+    assert np.all(a_small[:5] != 0)
+    assert np.array_equal(a_small, a_large[:5])
+    assert np.all(a_large[5:] == 0)
