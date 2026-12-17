@@ -236,10 +236,9 @@ def draw(state: AppState) -> None:
         _, _dlg["parent_row"] = imgui.combo("Parent", min(_dlg["parent_row"], len(names) - 1), names)
     else:
         imgui.text_colored(ERROR_COLOR, "This scenario has no planet to orbit")
-    imgui.text_wrapped(
-        "Imported satellites feel Earth's J2 and a simple atmosphere, so they stay near "
-        "their real tracks for days but slowly drift."
-    )
+    sim = state.scenario.simulation
+    parent = sim.world.get(planets[min(_dlg["parent_row"], len(planets) - 1)][0]) if planets else None
+    imgui.text_wrapped(tle_import.physics_note(sim.perturbations, parent))
     if state.scenario.epoch is None:
         imgui.text_wrapped(
             "This scenario has no date yet. Importing sets it so that now is the first "

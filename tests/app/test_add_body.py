@@ -291,3 +291,28 @@ def test_field_errors_are_per_field_and_block_add():
     assert errs.first() == "bad mass"
     errs.set("Mass", "")
     assert errs.first() == ""
+
+
+def test_parse_physics_value_accepts_numbers_and_drag_unit():
+    from spacesim.app.add_body import parse_physics_value
+
+    assert parse_physics_value("j2", "0.00108263") == 0.00108263
+    assert parse_physics_value("drag", " 0.01 ") == 0.01
+    assert parse_physics_value("drag", "0.01 m^2/kg") == 0.01
+    assert parse_physics_value("drag", "2m^2/kg") == 2.0
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "message"),
+    [("j2", "abc", "J2 must be a number"), ("j2", "", "J2 must be a number"),
+     ("j2", "nan", "J2 must be a number"), ("j2", "0.01 m^2/kg", "J2 must be a number"),
+     ("drag", "abc", "Drag must be a number in m^2/kg"),
+     ("drag", "inf m^2/kg", "Drag must be a number in m^2/kg"),
+     ("drag", "m^2/kg", "Drag must be a number in m^2/kg")],
+)
+def test_parse_physics_value_rejects_readably(field, bad, message):
+    from spacesim.app.add_body import parse_physics_value
+
+    with pytest.raises(ValueError) as info:
+        parse_physics_value(field, bad)
+    assert str(info.value) == message

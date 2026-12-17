@@ -403,3 +403,25 @@ def test_import_huge_bstar_does_not_abort_import(monkeypatch):
     world = s.scenario.simulation.world
     assert len(rep.added) == 2 and rep.errors == []
     assert world.bodies[world.index_of(rep.added[1])].drag == MAX_DRAG
+
+
+PLAIN_NOTE = (
+    "Imported satellites follow plain gravity here (Drag and J2 is off or this body has "
+    "neither), so they drift from their real positions over days."
+)
+
+
+def test_physics_note_depends_on_switch_and_parent():
+    from spacesim.app.tle_import import physics_note
+
+    earth = Body("Earth", BodyKind.PLANET, 5.97e24, 6.371e6, j2=1.08263e-3, atmosphere=True)
+    round_dry = Body("Rock", BodyKind.PLANET, 5.97e24, 6.371e6)
+    only_air = Body("Air", BodyKind.PLANET, 5.97e24, 6.371e6, atmosphere=True)
+    assert physics_note(False, earth) == PLAIN_NOTE
+    assert physics_note(True, round_dry) == PLAIN_NOTE
+    assert physics_note(True, None) == PLAIN_NOTE
+    on = physics_note(True, earth)
+    assert "J2" in on and "atmosphere" in on and "plain gravity" not in on
+    air = physics_note(True, only_air)
+    assert "atmosphere" in air and "J2" not in air
+    assert all(ord(c) < 128 for c in on + air + PLAIN_NOTE)

@@ -77,6 +77,28 @@ class ImportReport:
     epoch_set: bool = False
 
 
+PLAIN_GRAVITY_NOTE = (
+    "Imported satellites follow plain gravity here (Drag and J2 is off or this body has "
+    "neither), so they drift from their real positions over days."
+)
+
+
+def physics_note(perturbations: bool, parent: Body | None) -> str:
+    """What the import dialog says about J2 and drag for satellites around `parent`."""
+    felt = []
+    if perturbations and parent is not None:
+        if parent.j2 > 0:
+            felt.append("this planet's J2")
+        if parent.atmosphere:
+            felt.append("a simple atmosphere")
+    if not felt:
+        return PLAIN_GRAVITY_NOTE
+    return (
+        f"Imported satellites feel {' and '.join(felt)}, so they stay near their real "
+        "tracks for days but slowly drift."
+    )
+
+
 def import_records(state: AppState, records: list[TleRecord], parent_id: int) -> ImportReport:
     """Add each record as a satellite orbiting `parent_id`. Marks dirty once; no snapshot."""
     report = ImportReport()

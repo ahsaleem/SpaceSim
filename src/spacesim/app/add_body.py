@@ -272,6 +272,26 @@ def parse_day_length(text: str) -> float:
     return seconds
 
 
+_PHYSICS_MESSAGES = {"j2": "J2 must be a number", "drag": "Drag must be a number in m^2/kg"}
+DRAG_UNIT = "m^2/kg"
+
+
+def parse_physics_value(field_name: str, text: str) -> float:
+    """A J2 or drag value typed in the Inspector; drag may end in "m^2/kg".
+
+    Raises ValueError with a readable message (range checks are left to set_physics)."""
+    text = text.strip()
+    if field_name == "drag" and text.endswith(DRAG_UNIT):
+        text = text[: -len(DRAG_UNIT)].strip()
+    try:
+        number = float(text)
+    except ValueError:
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValueError(_PHYSICS_MESSAGES[field_name])
+    return number
+
+
 @dataclass
 class FieldErrors:
     """One error slot per typed field, so a good field never hides a bad one."""

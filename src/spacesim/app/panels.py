@@ -8,7 +8,7 @@ import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
 from spacesim.app import add_body_dialog, commands, dialogs, session, tle_dialog
-from spacesim.app.add_body import parse_day_length
+from spacesim.app.add_body import parse_day_length, parse_physics_value
 from spacesim.app.engine_panel import engine_section
 from spacesim.app.format import (
     format_distance,
@@ -240,7 +240,7 @@ _physics_edit: dict = {"body_id": None, "field": None, "text": None, "error": ""
 
 
 def _physics_text_field(state: AppState, body: Body, field: str, label: str, value: float, tip: str) -> None:
-    """A plain-number Physics field, committed on Enter or focus loss; errors show inline."""
+    """A Physics number field, committed on Enter or focus loss; errors show inline."""
     if _physics_edit["body_id"] != body.id:
         _physics_edit.update(body_id=body.id, field=None, text=None, error="")
     editing = _physics_edit["field"] == field and _physics_edit["text"] is not None
@@ -251,13 +251,10 @@ def _physics_text_field(state: AppState, body: Body, field: str, label: str, val
         _physics_edit.update(field=field, text=text)
     if entered or imgui.is_item_deactivated_after_edit():
         try:
-            number = float(text.strip())
-            if not math.isfinite(number):
-                raise ValueError(f"{label} must be a finite number")
-            commands.set_physics(state, body.id, **{field: number})
+            commands.set_physics(state, body.id, **{field: parse_physics_value(field, text)})
             _physics_edit["error"] = ""
         except ValueError as err:
-            _physics_edit["error"] = f"{label}: {err}" if "could not convert" in str(err) else str(err)
+            _physics_edit["error"] = str(err)
         _physics_edit.update(field=None, text=None)
     if imgui.is_item_hovered():
         imgui.set_tooltip(tip)
