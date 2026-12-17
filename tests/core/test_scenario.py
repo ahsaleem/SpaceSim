@@ -1,3 +1,4 @@
+import math
 import pathlib
 from datetime import UTC, datetime
 
@@ -319,3 +320,120 @@ def test_bundled_earth_has_j2_and_atmosphere(name):
     earth = load_scenario(SCENARIO_DIR / f"{name}.toml").simulation.world.find("Earth")
     assert earth.j2 == pytest.approx(1.08263e-3)
     assert earth.atmosphere is True
+
+
+_SUN_BELT = """
+name = "x"
+[[body]]
+name = "Sun"
+kind = "star"
+mass = "1.989e30 kg"
+radius = "6.957e8 m"
+[[body]]
+name = "Jup"
+kind = "planet"
+mass = 1.9e27
+radius = 7e7
+parent = "Sun"
+orbit = { a = "5.2 AU" }
+{extra}
+"""
+
+
+def _sun_text(extra: str = "") -> str:
+    return _SUN_BELT.replace("{extra}", extra)
+
+
+def test_rings_round_trip():
+    text = _sun_text().replace(
+        'orbit = { a = "5.2 AU" }',
+        'orbit = { a = "5.2 AU" }\nrings = { inner = "9e7 m", outer = "1.4e8 m", color = [0.5, 0.6, 0.7], opacity = 0.5 }',
+    )
+    sc = loads_scenario(text)
+    rings = sc.simulation.world.find("Jup").rings
+    assert (rings.inner, rings.outer, rings.color, rings.opacity) == (9e7, 1.4e8, (0.5, 0.6, 0.7), 0.5)
+    again = loads_scenario(dumps_scenario(sc)).simulation.world.find("Jup").rings
+    assert again == rings
+
+
+def test_rings_inner_below_radius_rejected():
+    text = _sun_text().replace(
+        'orbit = { a = "5.2 AU" }', 'orbit = { a = "5.2 AU" }\nrings = { inner = "1e7 m", outer = "1.4e8 m" }'
+    )
+    with pytest.raises(ScenarioError, match="Jup.*inside"):
+        loads_scenario(text)
+
+
+def test_comet_flag_round_trip_and_kind_check():
+    text = _sun_text().replace("{x}", "") + """
+[[body]]
+name = "Halley"
+kind = "asteroid"
+mass = 2e14
+radius = 5000
+parent = "Sun"
+orbit = { a = "17 AU", e = 0.9 }
+comet = true
+"""
+    sc = loads_scenario(text)
+    assert sc.simulation.world.find("Halley").comet
+    assert loads_scenario(dumps_scenario(sc)).simulation.world.find("Halley").comet
+    with pytest.raises(ScenarioError, match="Jup.*comet"):
+        loads_scenario(_sun_text("comet = true"))
+
+
+def test_belt_round_trip_single_and_pair_parent():
+    text = _sun_text() + """
+[[belt]]
+name = "Main"
+parent = "Sun"
+inner = "2.2 AU"
+outer = "3.2 AU"
+count = 500
+max_e = 0.2
+tilt = 5
+spread = 3
+color = [0.1, 0.2, 0.3]
+seed = 7
+[[belt]]
+name = "Circum"
+parent = ["Sun", "Jup"]
+inner = "10 AU"
+outer = "12 AU"
+count = 100
+"""
+    sc = loads_scenario(text)
+    w = sc.simulation.world
+    main, circum = w.belts
+    assert main.parent == w.find("Sun").id and math.isclose(main.tilt, math.radians(5))
+    assert circum.parent == (w.find("Sun").id, w.find("Jup").id)
+    again = loads_scenario(dumps_scenario(sc)).simulation.world
+    for a, b in zip(w.belts, again.belts, strict=True):
+        assert (a.name, a.parent, a.count, a.seed, a.color) == (b.name, b.parent, b.count, b.seed, b.color)
+        assert a.inner == b.inner and a.outer == b.outer
+        assert math.isclose(a.tilt, b.tilt) and math.isclose(a.spread, b.spread) and a.max_e == b.max_e
+
+
+def test_belt_unknown_parent_is_scenario_error():
+    text = _sun_text() + '[[belt]]\nname = "B"\nparent = "Nope"\ninner = "1 AU"\nouter = "2 AU"\ncount = 10\n'
+    with pytest.raises(ScenarioError, match="belt 'B'.*Nope"):
+        loads_scenario(text)
+
+
+def test_belts_over_total_cap_is_scenario_error():
+    one = '[[belt]]\nname = "B{n}"\nparent = "Sun"\ninner = "1 AU"\nouter = "2 AU"\ncount = 20000\n'
+    text = _sun_text() + "".join(one.replace("{n}", str(n)) for n in range(3))
+    with pytest.raises(ScenarioError, match=r"belts total 60,000 rocks; the limit is 50,000"):
+        loads_scenario(text)
+
+
+def test_bad_belt_values_are_scenario_errors():
+    text = _sun_text() + '[[belt]]\nname = "B"\nparent = "Sun"\ninner = "2 AU"\nouter = "1 AU"\ncount = 10\n'
+    with pytest.raises(ScenarioError, match="belt 'B'"):
+        loads_scenario(text)
+
+
+def test_old_file_saves_without_rings_comet_belt_keys():
+    out = dumps_scenario(load_scenario("scenarios/earth_moon.toml"))
+    for key in ("rings", "comet", "belt"):
+        assert key not in out

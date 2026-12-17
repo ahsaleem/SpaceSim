@@ -1,5 +1,6 @@
 """Load and save scenarios as TOML. See README for the file format."""
 
+import math
 import tomllib
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -9,7 +10,8 @@ from typing import Any, Literal
 import numpy as np
 import tomli_w
 
-from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.belts import MAX_TOTAL_ROCKS, Belt
+from spacesim.core.bodies import Body, BodyKind, Rings
 from spacesim.core.events import Notice
 from spacesim.core.kepler import OrbitalElements, elements_to_state, mean_to_true
 from spacesim.core.maneuvers import schedule
@@ -20,11 +22,14 @@ from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
 _TOP_KEYS = {"name", "description", "time", "max_dt", "max_substeps", "barycentric", "body",
-             "epoch", "frame", "start_paused", "pause_before_burn", "perturbations"}
+             "epoch", "frame", "start_paused", "pause_before_burn", "perturbations", "belt"}
 _BODY_KEYS = {
     "name", "kind", "mass", "radius", "parent", "color", "texture", "rotation_period",
     "orbit", "state", "emits_light", "engine", "maneuver", "j2", "pole", "atmosphere", "drag",
+    "rings", "comet",
 }
+_RINGS_KEYS = {"inner", "outer", "color", "opacity"}
+_BELT_KEYS = {"name", "parent", "inner", "outer", "count", "max_e", "tilt", "spread", "color", "seed"}
 _ENGINE_KEYS = {"isp", "propellant"}
 _MANEUVER_KEYS = {"time", "prograde", "normal", "radial"}
 _ORBIT_KEYS = {"a", "e", "i", "raan", "argp", "nu", "M"}
@@ -131,6 +136,62 @@ def _make_maneuvers(raw: Any, epoch: datetime | None) -> list[Maneuver]:
     return out
 
 
+def _make_rings(raw: Any) -> Rings:
+    if not isinstance(raw, dict):
+        raise TypeError("'rings' must be a table with 'inner' and 'outer'")
+    _check_keys(raw, _RINGS_KEYS, "rings: ")
+    return Rings(
+        parse_quantity(_required(raw, "inner"), "m"),
+        parse_quantity(_required(raw, "outer"), "m"),
+        tuple(float(c) for c in raw.get("color", (0.85, 0.8, 0.7))),
+        _number(raw.get("opacity", 0.8), "opacity"),
+    )
+
+
+def _make_belt(raw: Any, ids: dict[str, int]) -> Belt:
+    if not isinstance(raw, dict):
+        raise ScenarioError("'belt' must be a list of [[belt]] tables")
+    name = raw.get("name")
+    if not isinstance(name, str):
+        raise ScenarioError("a [[belt]] needs a 'name' string")
+    where = f"belt '{name}': "
+    _check_keys(raw, _BELT_KEYS, where)
+    try:
+        parent = _required(raw, "parent")
+        names = [parent] if isinstance(parent, str) else parent
+        if not isinstance(names, list) or len(names) not in (1, 2) or not all(
+            isinstance(n, str) for n in names
+        ):
+            raise ValueError("'parent' must be a body name or a list of two body names")
+        for n in names:
+            if n not in ids:
+                raise ValueError(f"unknown parent '{n}'")
+        count = _required(raw, "count")
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise TypeError("'count' must be a whole number")
+        seed = raw.get("seed", 0)
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise TypeError("'seed' must be a whole number")
+        belt_ids = tuple(ids[n] for n in names)
+        return Belt(
+            name=name,
+            parent=belt_ids[0] if len(belt_ids) == 1 else belt_ids,
+            inner=parse_quantity(_required(raw, "inner"), "m"),
+            outer=parse_quantity(_required(raw, "outer"), "m"),
+            count=count,
+            max_e=_number(raw.get("max_e", 0.1), "max_e"),
+            tilt=math.radians(_number(raw.get("tilt", 0.0), "tilt")),
+            spread=math.radians(_number(raw.get("spread", math.degrees(0.05)), "spread")),
+            color=tuple(float(c) for c in raw.get("color", (0.6, 0.55, 0.5))),
+            seed=seed,
+        )
+    except ScenarioError as exc:
+        raise ScenarioError(f"{where}{exc}") from None
+    except (ValueError, TypeError) as exc:
+        msg = str(exc)
+        raise ScenarioError(msg if msg.startswith(where) else f"{where}{msg}") from None
+
+
 def _make_body(raw: dict, frame: str, epoch: datetime | None = None) -> Body:
     kind_name = _required(raw, "kind")
     try:
@@ -152,6 +213,9 @@ def _make_body(raw: dict, frame: str, epoch: datetime | None = None) -> Body:
     atmosphere = raw.get("atmosphere", False)
     if not isinstance(atmosphere, bool):
         raise ScenarioError("'atmosphere' must be true or false")
+    comet = raw.get("comet", False)
+    if not isinstance(comet, bool):
+        raise ScenarioError("'comet' must be true or false")
     pole = tuple(_vector(raw["pole"], "pole")) if "pole" in raw else _frame_pole(frame)
     engine = _make_engine(raw["engine"]) if "engine" in raw else None
     maneuvers = _make_maneuvers(raw["maneuver"], epoch) if "maneuver" in raw else []
@@ -171,6 +235,8 @@ def _make_body(raw: dict, frame: str, epoch: datetime | None = None) -> Body:
         pole=pole,
         atmosphere=atmosphere,
         drag=_number(raw.get("drag", 0.0), "drag"),
+        rings=_make_rings(raw["rings"]) if "rings" in raw else None,
+        comet=comet,
     )
     for m in maneuvers:
         schedule(body, m)
@@ -296,6 +362,21 @@ def loads_scenario(text: str) -> Scenario:
             raise ScenarioError(f"body '{name}': {exc}") from None
         ids[name] = world.add(body, base_pos + r, base_vel + v)
 
+    belt_entries = data.get("belt", [])
+    if not isinstance(belt_entries, list):
+        raise ScenarioError("'belt' must be a list of [[belt]] tables")
+    belts = [_make_belt(raw, ids) for raw in belt_entries]
+    total = sum(b.count for b in belts)
+    if total > MAX_TOTAL_ROCKS:
+        raise ScenarioError(f"belts total {total:,} rocks; the limit is {MAX_TOTAL_ROCKS:,}")
+    for belt in belts:
+        try:
+            world.add_belt(belt)
+        except ValueError as exc:
+            msg = str(exc)
+            where = f"belt '{belt.name}': "
+            raise ScenarioError(msg if msg.startswith(where) else f"{where}{msg}") from None
+
     try:
         if data.get("barycentric", True):
             _shift_to_barycentre(world)
@@ -357,6 +438,11 @@ def dumps_scenario(scenario: Scenario) -> str:
             entry["atmosphere"] = True
         if b.drag > 0:
             entry["drag"] = b.drag
+        if b.rings is not None:
+            entry["rings"] = {"inner": b.rings.inner, "outer": b.rings.outer,
+                              "color": list(b.rings.color), "opacity": b.rings.opacity}
+        if b.comet:
+            entry["comet"] = True
         if b.engine is not None:
             entry["engine"] = {"isp": float(b.engine.isp), "propellant": float(b.engine.propellant)}
         if b.maneuvers:
@@ -381,6 +467,16 @@ def dumps_scenario(scenario: Scenario) -> str:
         doc["pause_before_burn"] = True
     if not sim.perturbations:
         doc["perturbations"] = False
+    belt_docs = []
+    for belt in world.belts:
+        parents = [world.get(i).name for i in belt.parent_ids]
+        belt_docs.append({
+            "name": belt.name,
+            "parent": parents[0] if len(parents) == 1 else parents,
+            "inner": belt.inner, "outer": belt.outer, "count": belt.count,
+            "max_e": belt.max_e, "tilt": math.degrees(belt.tilt),
+            "spread": math.degrees(belt.spread), "color": list(belt.color), "seed": belt.seed,
+        })
     doc |= {
         "time": world.time,
         "max_dt": sim.max_dt,
@@ -388,6 +484,8 @@ def dumps_scenario(scenario: Scenario) -> str:
         "barycentric": False,
         "body": bodies,
     }
+    if belt_docs:
+        doc["belt"] = belt_docs
     return tomli_w.dumps(doc)
 
 
