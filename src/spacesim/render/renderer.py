@@ -17,7 +17,7 @@ from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
 from spacesim.render.belt_lod import belt_projected_diameter, rock_alpha
 from spacesim.render.camera import OrbitCamera
-from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
+from spacesim.render.geometry import annulus, display_radius, to_render_space, uv_sphere
 from spacesim.render.lighting import MAX_LIGHTS, LightMode, select_lights
 from spacesim.render.textures import TextureCache
 from spacesim.render.trails import Trails
@@ -39,6 +39,7 @@ LINE_INITIAL_VERTICES = 65536
 BAND_ALPHA = 0.35
 BAND_SEGMENTS = 128
 BAND_RINGS = 8
+RING_SEGMENTS = 128
 ROCK_PX_FULL = 1200.0  # projected belt size at which rocks reach 3 px (1 px at the LOD's 200)
 BELT_INITIAL_ROCKS = 20_000
 PHASE_COLORS = (  # predicted path, by how many burns came before a segment
@@ -70,24 +71,6 @@ def model_matrix(centre: np.ndarray, angle: float, radius: float) -> np.ndarray:
     return m
 
 
-def _band_mesh() -> tuple[np.ndarray, np.ndarray]:
-    """Unit annulus: vertices (cos, sin, t), t = 0 inner edge to 1 outer edge; triangle indices."""
-    ang = np.linspace(0.0, 2.0 * math.pi, BAND_SEGMENTS, endpoint=False)
-    t = np.linspace(0.0, 1.0, BAND_RINGS + 1)
-    verts = np.empty((BAND_RINGS + 1, BAND_SEGMENTS, 3), dtype="f4")
-    verts[..., 0] = np.cos(ang)
-    verts[..., 1] = np.sin(ang)
-    verts[..., 2] = t[:, None]
-    k = np.arange(BAND_SEGMENTS)
-    nxt = (k + 1) % BAND_SEGMENTS
-    quads = []
-    for ring in range(BAND_RINGS):
-        a, b = ring * BAND_SEGMENTS + k, ring * BAND_SEGMENTS + nxt
-        c, d = a + BAND_SEGMENTS, b + BAND_SEGMENTS
-        quads.append(np.stack([a, b, c, b, d, c], axis=1).ravel())
-    return verts.reshape(-1, 3), np.concatenate(quads).astype("u4")
-
-
 @dataclass
 class Ghost:
     """A draft orbit drawn dashed around its parent while the user edits it."""
@@ -112,6 +95,7 @@ def dash(points: np.ndarray, closed: bool) -> np.ndarray:
 class RenderOptions:
     show_orbits: bool = True
     show_belts: bool = True
+    show_rings: bool = True
     show_trails: bool = True
     min_px: float = 4.0
     exaggerate: bool = True  # if False, min_px is treated as 0
@@ -171,12 +155,14 @@ class Renderer:
         )
         self._set(self._belt_prog, "u_fcoef", FCOEF)
         self._set(self._band_prog, "u_fcoef", FCOEF)
-        ring, ring_idx = _band_mesh()
-        self._band_vbo = ctx.buffer(ring.tobytes())
-        self._band_ibo = ctx.buffer(ring_idx.tobytes())
-        self._band_vao = ctx.vertex_array(
-            self._band_prog, [(self._band_vbo, "3f", "in_ring")], self._band_ibo
+        self._band_vbo = ctx.buffer(annulus(BAND_SEGMENTS, BAND_RINGS).tobytes())
+        self._band_vao = ctx.vertex_array(self._band_prog, [(self._band_vbo, "3f", "in_ring")])
+        self._ring_prog = ctx.program(
+            vertex_shader=_shader("ring.vert"), fragment_shader=_shader("ring.frag")
         )
+        self._set(self._ring_prog, "u_fcoef", FCOEF)
+        self._ring_vbo = ctx.buffer(annulus(RING_SEGMENTS).tobytes())
+        self._ring_vao = ctx.vertex_array(self._ring_prog, [(self._ring_vbo, "3f", "in_ring")])
         self._rock_capacity = 0
         self._rock_vbo: moderngl.Buffer | None = None
         self._rock_vao: moderngl.VertexArray | None = None
@@ -326,6 +312,8 @@ class Renderer:
 
         if options.show_belts and world.belts:
             self._draw_belts(world, origin, eye, view, proj, h, options)
+        if options.show_rings:
+            self._draw_rings(world, centres, radii, view, proj, forward, eye)
         self._draw_lines(
             world, origin, view, proj, options, selected_id, trails, ghost, prediction
         )
@@ -451,7 +439,7 @@ class Renderer:
             else:
                 pos[k, :3] = view[:3, :3] @ light.direction
             colors[k] = light.color
-        for prog in (self._body_prog, self._belt_prog):
+        for prog in (self._body_prog, self._belt_prog, self._ring_prog):
             if "u_lights" in prog:
                 prog["u_lights"].write(pos.astype("f4").tobytes())
             if "u_light_colors" in prog:
@@ -526,6 +514,46 @@ class Renderer:
             self._set(prog, "u_color", tuple(float(x) for x in belt.color))
             self._set(prog, "u_alpha", float((1.0 - alpha) * BAND_ALPHA))
             self._band_vao.render(moderngl.TRIANGLES)
+
+    def _draw_rings(self, world, centres, radii, view, proj, forward, eye) -> None:
+        """Banded, lit, translucent rings in each ringed body's equatorial plane.
+
+        Drawn after the opaque bodies, depth-tested without writing, so the planet hides the far
+        half of the ring. Ring radii grow with the body's exaggerated radius.
+        """
+        ringed = [i for i, b in enumerate(world.bodies) if b.rings is not None and radii[i] > 0.0]
+        if not ringed:
+            return
+        ctx = self.ctx
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.DEFAULT_BLENDING
+        self._fbo.depth_mask = False
+        prog = self._ring_prog
+        prog["u_proj"].write(to_gl(proj))
+        rot = view[:3, :3]
+        for i in ringed:
+            body = world.bodies[i]
+            rings = body.rings
+            scale = float(radii[i]) / body.radius if body.radius > 0 else 1.0
+            outer = rings.outer * scale
+            if (centres[i] - eye) @ forward < -outer:  # wholly behind the camera
+                continue
+            pole = np.asarray(body.pole, dtype=np.float64)
+            helper = np.array([1.0, 0.0, 0.0]) if abs(pole[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+            ax = np.cross(pole, helper)
+            ax /= np.linalg.norm(ax)
+            ay = np.cross(pole, ax)
+            self._set(prog, "u_center", tuple((view @ np.append(centres[i], 1.0))[:3]))
+            self._set(prog, "u_axis_x", tuple(rot @ ax))
+            self._set(prog, "u_axis_y", tuple(rot @ ay))
+            self._set(prog, "u_normal", tuple(rot @ pole))
+            self._set(prog, "u_inner", float(rings.inner * scale))
+            self._set(prog, "u_outer", float(outer))
+            self._set(prog, "u_planet_radius", float(radii[i]))
+            self._set(prog, "u_color", rings.color)
+            self._set(prog, "u_opacity", float(rings.opacity))
+            self._ring_vao.render(moderngl.TRIANGLES)
 
     def _draw_glows(self, glows, view: np.ndarray, proj: np.ndarray) -> None:
         ctx = self.ctx

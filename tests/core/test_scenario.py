@@ -437,3 +437,13 @@ def test_old_file_saves_without_rings_comet_belt_keys():
     out = dumps_scenario(load_scenario("scenarios/earth_moon.toml"))
     for key in ("rings", "comet", "belt"):
         assert key not in out
+
+
+def test_rings_opacity_bounds():
+    from spacesim.core.bodies import Rings
+
+    assert Rings(inner=1e7, outer=2e7, opacity=0.0).opacity == 0.0
+    assert Rings(inner=1e7, outer=2e7, opacity=1.0).opacity == 1.0
+    for bad in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="opacity"):
+            Rings(inner=1e7, outer=2e7, opacity=bad)

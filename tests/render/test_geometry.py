@@ -64,3 +64,18 @@ def test_pick_ignores_spheres_behind_and_handles_inside_and_empty():
     inside = np.array([[0, 0, -10.0], [0, 0, 0.5]])
     assert ray_sphere_pick(np.zeros(3), d, inside, np.array([1.0, 2.0])) == 1
     assert ray_sphere_pick(np.zeros(3), d, np.empty((0, 3)), np.empty(0)) is None
+
+
+def test_annulus_geometry():
+    from spacesim.render.geometry import annulus
+
+    v = annulus(segments=32, rings=3)
+    assert v.dtype == np.float32 and v.shape == (32 * 3 * 6, 3)
+    np.testing.assert_allclose(np.hypot(v[:, 0], v[:, 1]), 1.0, atol=1e-6)  # unit before scaling
+    assert v[:, 2].min() == 0.0 and v[:, 2].max() == 1.0  # t: inner edge 0, outer edge 1
+    assert annulus().shape == (128 * 6, 3)
+    pts = v[:, :2] * (1.0 + v[:, 2:3])  # inner radius 1, outer 2
+    tri = pts.reshape(-1, 3, 2)  # every triangle has the same winding, so one side is always facing
+    e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    cross = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+    assert np.all(cross != 0) and np.all(np.sign(cross) == np.sign(cross[0]))

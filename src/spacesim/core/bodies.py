@@ -42,8 +42,8 @@ class Rings:
         if len(color) != 3 or not all(math.isfinite(c) and 0.0 <= c <= 1.0 for c in color):
             raise ValueError(f"rings: color must be three values in [0, 1], got {self.color}")
         object.__setattr__(self, "color", color)
-        if not (math.isfinite(self.opacity) and 0.0 < self.opacity <= 1.0):
-            raise ValueError(f"rings: opacity must be in (0, 1], got {self.opacity}")
+        if not (math.isfinite(self.opacity) and 0.0 <= self.opacity <= 1.0):
+            raise ValueError(f"rings: opacity must be in [0, 1], got {self.opacity}")
 
 
 def schwarzschild_radius(mass: float) -> float:
