@@ -32,7 +32,7 @@ class Belt:
     outer: float  # m
     count: int
     max_e: float = 0.1
-    tilt: float = 0.0  # rad, mean inclination to the scenario z axis
+    tilt: float = 0.0  # rad, tilt of the belt's mean plane about the scenario x axis
     spread: float = 0.05  # rad, 1-sigma inclination scatter
     color: tuple[float, float, float] = (0.6, 0.55, 0.5)
     seed: int = 0
@@ -91,7 +91,7 @@ def belt_elements(belt: Belt) -> dict[str, np.ndarray]:
     n = belt.count
     a = np.sqrt(rng.uniform(belt.inner**2, belt.outer**2, n))  # uniform in area
     e = rng.uniform(0.0, belt.max_e, n)
-    i = np.clip(belt.tilt + np.abs(rng.normal(0.0, belt.spread, n)), 0.0, math.pi)
+    i = np.clip(np.abs(rng.normal(0.0, belt.spread, n)), 0.0, math.pi)  # to the mean plane
     raan = rng.uniform(0.0, _TWO_PI, n)
     argp = rng.uniform(0.0, _TWO_PI, n)
     m0 = rng.uniform(0.0, _TWO_PI, n)
@@ -103,7 +103,8 @@ def belt_elements(belt: Belt) -> dict[str, np.ndarray]:
 def _basis(belt: Belt) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cached (P, Q, a^-1.5): perifocal x/y axes in the world frame, and the mean-motion factor.
 
-    Same rotation as kepler.elements_to_state: Rz(raan) Rx(i) Rz(argp).
+    Same rotation as kepler.elements_to_state, Rz(raan) Rx(i) Rz(argp), in the belt's mean plane,
+    then Rx(tilt) into the scenario frame.
     """
     cached = belt._cache.get("basis")
     if cached is not None:
@@ -114,6 +115,10 @@ def _basis(belt: Belt) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     cw, sw = np.cos(el["argp"]), np.sin(el["argp"])
     p = np.stack([co * cw - so * sw * ci, so * cw + co * sw * ci, sw * si], axis=1)
     q = np.stack([-co * sw - so * cw * ci, -so * sw + co * cw * ci, cw * si], axis=1)
+    if belt.tilt:  # tilt the whole mean plane about x; folded in here so frames pay nothing
+        ct, st = math.cos(belt.tilt), math.sin(belt.tilt)
+        rx = np.array([[1.0, 0.0, 0.0], [0.0, ct, -st], [0.0, st, ct]])
+        p, q = p @ rx.T, q @ rx.T
     out = (p, q, el["a"] ** -1.5)
     belt._cache["basis"] = out
     return out

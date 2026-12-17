@@ -46,28 +46,103 @@ def ctx():
         pytest.skip(f"no GL: {exc}")
 
 
-def _red_pixels(tex) -> int:
+SIZE = 512
+OPTS_KW = {"show_orbits": False, "show_trails": False}
+
+
+def _cam_for_px(world, earth, px):
+    """A camera that sees the belt at `px` projected pixels (checked, not assumed)."""
+    cam = OrbitCamera(target_id=earth.id, distance=1e8, pitch=0.9)
+    belt = world.belts[0]
+    proj = cam.projection(1.0)
+    cam.distance = belt.outer * proj[1, 1] * SIZE / px
+    got = belt_projected_diameter(np.zeros(3), belt.outer, cam.view(), proj, SIZE)
+    assert got == pytest.approx(px, rel=1e-6)
+    return cam
+
+
+def _count(tex, channel: int) -> int:
     n = tex.size[0]
     px = np.frombuffer(tex.read(), dtype=np.uint8).reshape(n, n, -1)[:, :, :3].astype(int)
-    return int(((px[:, :, 0] > 30) & (px[:, :, 0] > 2 * px[:, :, 1] + 10)).sum())
+    others = [c for c in range(3) if c != channel]
+    return int(((px[:, :, channel] > 30) & (px[:, :, channel] > 2 * px[:, :, others].max(axis=2) + 10)).sum())
+
+
+def _render_with_positions(ctx, monkeypatch, world, cam, shift=0.0):
+    """Render; rock positions are pushed `shift` m away (huge shift = rocks off screen)."""
+    from spacesim.core import belts
+    from spacesim.render.renderer import Renderer, RenderOptions
+
+    real = belts.belt_positions
+    calls = []
+
+    def wrapped(w, b):
+        calls.append(b.id)
+        return real(w, b) + shift
+
+    monkeypatch.setattr(belts, "belt_positions", wrapped)
+    tex = Renderer(ctx).render(world, cam, SIZE, SIZE, RenderOptions(**OPTS_KW), None)
+    return tex, calls
 
 
 @pytest.mark.gl
-def test_belt_rocks_drawn_near_band_drawn_far(ctx):
+def test_rocks_drawn_when_near(ctx, monkeypatch):
+    w, earth = _earth_with_belt()
+    cam = _cam_for_px(w, earth, 700)
+    with_rocks, calls = _render_with_positions(ctx, monkeypatch, w, cam)
+    assert calls == [0]
+    n_rocks = _count(with_rocks, 0)
+    off_screen, _ = _render_with_positions(ctx, monkeypatch, w, cam, shift=1e15)
+    assert n_rocks > 50
+    assert _count(off_screen, 0) == 0  # no band at full rock alpha, so the rocks were the pixels
+
+
+@pytest.mark.gl
+def test_crossfade_draws_rocks_and_band(ctx, monkeypatch):
+    w, earth = _earth_with_belt()
+    cam = _cam_for_px(w, earth, 400)
+    assert 0.0 < rock_alpha(400) < 1.0
+    both, calls = _render_with_positions(ctx, monkeypatch, w, cam)
+    assert calls == [0]
+    band_only, _ = _render_with_positions(ctx, monkeypatch, w, cam, shift=1e15)
+    assert _count(band_only, 0) > 0  # the half-alpha band
+    assert _count(both, 0) > _count(band_only, 0)  # plus the half-alpha rocks
+
+
+@pytest.mark.gl
+def test_band_drawn_when_far(ctx, monkeypatch):
+    w, earth = _earth_with_belt()
+    cam = _cam_for_px(w, earth, 100)
+    far, calls = _render_with_positions(ctx, monkeypatch, w, cam)
+    assert calls == []
+    assert _count(far, 0) > 5
+
+
+@pytest.mark.gl
+def test_show_belts_off_draws_nothing(ctx):
     from spacesim.render.renderer import Renderer, RenderOptions
 
     w, earth = _earth_with_belt()
+    cam = _cam_for_px(w, earth, 400)
+    tex = Renderer(ctx).render(w, cam, SIZE, SIZE, RenderOptions(show_belts=False, **OPTS_KW), None)
+    assert _count(tex, 0) == 0
+
+
+@pytest.mark.gl
+def test_two_belts_share_one_buffer_and_buffer_grows(ctx):
+    from spacesim.render.renderer import Renderer, RenderOptions
+
+    w, earth = _earth_with_belt(count=20000)
+    w.add_belt(Belt(name="G", parent=earth.id, inner=1e7, outer=3e7, count=20000, color=(0.2, 1.0, 0.2)))
     r = Renderer(ctx)
-    opts = RenderOptions(show_orbits=False, show_trails=False)
-    near = r.render(w, OrbitCamera(target_id=earth.id, distance=1.2e8, pitch=0.9), 256, 256, opts, None)
-    assert _red_pixels(near) > 50
-    far = r.render(w, OrbitCamera(target_id=earth.id, distance=1.5e9, pitch=0.9), 256, 256, opts, None)
-    assert _red_pixels(far) > 5
-    hidden = r.render(
-        w, OrbitCamera(target_id=earth.id, distance=1.2e8, pitch=0.9), 256, 256,
-        RenderOptions(show_orbits=False, show_trails=False, show_belts=False), None,
-    )
-    assert _red_pixels(hidden) == 0
+    start_capacity = r._rock_capacity
+    cam = _cam_for_px(w, earth, 700)
+    tex = r.render(w, cam, SIZE, SIZE, RenderOptions(**OPTS_KW), None)
+    assert r._rock_capacity > start_capacity  # 40k rocks outgrew the first buffer
+    assert _count(tex, 0) > 50 and _count(tex, 1) > 50  # both belts drawn from the one VBO
+    vbo = r._rock_vbo
+    r.render(w, cam, SIZE, SIZE, RenderOptions(**OPTS_KW), None)
+    assert r._rock_vbo is vbo  # reused, not reallocated
 
 
 @pytest.mark.gl
@@ -80,18 +155,5 @@ def test_band_only_skips_rock_maths(ctx, monkeypatch):
 
     monkeypatch.setattr(belts, "belt_positions", boom)
     w, earth = _earth_with_belt()
-    cam = OrbitCamera(target_id=earth.id, distance=1.5e9, pitch=0.9)
-    Renderer(ctx).render(w, cam, 128, 128, RenderOptions(), None)
-
-
-@pytest.mark.gl
-def test_rock_buffer_is_reused_across_frames(ctx):
-    from spacesim.render.renderer import Renderer, RenderOptions
-
-    w, earth = _earth_with_belt()
-    r = Renderer(ctx)
-    cam = OrbitCamera(target_id=earth.id, distance=1.2e8)
-    r.render(w, cam, 64, 64, RenderOptions(), None)
-    vbo = r._rock_vbo
-    r.render(w, cam, 64, 64, RenderOptions(), None)
-    assert r._rock_vbo is vbo
+    cam = _cam_for_px(w, earth, 100)
+    Renderer(ctx).render(w, cam, SIZE, SIZE, RenderOptions(), None)

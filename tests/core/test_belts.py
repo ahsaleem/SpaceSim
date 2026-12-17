@@ -61,7 +61,7 @@ def test_elements_deterministic_from_seed():
     el = belt_elements(make(tilt=0.5, max_e=0.2))
     assert (el["a"] >= 2 * AU).all() and (el["a"] <= 3 * AU).all()
     assert (el["e"] >= 0).all() and (el["e"] <= 0.2).all()
-    assert (el["i"] >= 0.5).all()
+    assert (el["i"] >= 0).all()  # relative to the (tilted) mean plane
 
 
 def test_positions_on_kepler_orbits():
@@ -82,7 +82,20 @@ def test_positions_on_kepler_orbits():
         belt.mu,
         OrbitalElements.from_a(el["a"][k], el["e"][k], el["i"][k], el["raan"][k], el["argp"][k], nu),
     )
+    ct, st = math.cos(0.3), math.sin(0.3)  # elements are in the mean plane, tilted about x
+    ref = np.array([[1, 0, 0], [0, ct, -st], [0, st, ct]]) @ ref[:3]
     assert np.linalg.norm(pos[k] - ref) < 1.0
+
+
+def test_mean_plane_normal_follows_tilt():
+    w, _ = sun_world()
+    belt = make(tilt=math.radians(30), count=4000, spread=0.05)
+    w.add_belt(belt)
+    pos = belt_positions(w, belt)
+    normal = np.linalg.svd(pos - pos.mean(axis=0))[2][2]
+    want = np.array([0.0, -math.sin(math.radians(30)), math.cos(math.radians(30))])
+    angle = math.degrees(math.acos(min(1.0, abs(normal @ want))))
+    assert angle < 2.0
 
 
 def test_pair_parent_uses_barycentre_and_summed_mu():

@@ -39,7 +39,7 @@ LINE_INITIAL_VERTICES = 65536
 BAND_ALPHA = 0.35
 BAND_SEGMENTS = 128
 BAND_RINGS = 8
-BELT_ROCK_SIZE_REF = 0.4  # fraction of a belt's outer radius; see belt.vert
+ROCK_PX_FULL = 1200.0  # projected belt size at which rocks reach 3 px (1 px at the LOD's 200)
 BELT_INITIAL_ROCKS = 20_000
 PHASE_COLORS = (  # predicted path, by how many burns came before a segment
     (0.75, 0.75, 0.75, 0.8),
@@ -465,7 +465,7 @@ class Renderer:
         Belts that are band-only never reach belt_positions, so far belts cost nothing per rock.
         """
         rot = view[:3, :3]
-        drawn: list[tuple[object, float, float]] = []  # (belt, rock alpha, band alpha)
+        drawn: list[tuple[belt_core.Belt, np.ndarray, float, float]] = []  # belt, centre, rock alpha, px
         chunks: list[np.ndarray] = []
         spans: list[tuple[int, int]] = []
         total = 0
@@ -475,8 +475,9 @@ class Renderer:
             except KeyError:
                 continue
             centre = centre - origin
-            alpha = rock_alpha(belt_projected_diameter(centre, belt.outer, view, proj, h))
-            drawn.append((belt, centre, alpha))
+            px = belt_projected_diameter(centre, belt.outer, view, proj, h)
+            alpha = rock_alpha(px)
+            drawn.append((belt, centre, alpha, px))
             if alpha > 0.0:
                 rel = belt_core.belt_positions(world, belt) - (origin + eye)  # float64, eye-relative
                 chunks.append(rel.astype(np.float32))
@@ -497,10 +498,12 @@ class Renderer:
             prog["u_rot"].write(to_gl(rot))  # 3x3, column-major
             prog["u_proj"].write(to_gl(proj))
             ctx.enable(moderngl.PROGRAM_POINT_SIZE)
-            for (belt, _centre, alpha), (first, count) in zip(drawn, spans, strict=True):
+            for (belt, _centre, alpha, px), (first, count) in zip(drawn, spans, strict=True):
                 if not count:
                     continue
-                self._set(prog, "u_size_ref", float(belt.outer * BELT_ROCK_SIZE_REF))
+                t = min(1.0, max(0.0, (px - 200.0) / (ROCK_PX_FULL - 200.0)))
+                self._set(prog, "u_size", 1.0 + 2.0 * t)
+                self._set(prog, "u_near_ref", float(belt.outer))
                 self._set(prog, "u_color", tuple(float(c) for c in belt.color))
                 self._set(prog, "u_alpha", float(alpha))
                 self._rock_vao.render(moderngl.POINTS, vertices=count, first=first)
@@ -509,7 +512,7 @@ class Renderer:
         self._fbo.depth_mask = False
         prog = self._band_prog
         prog["u_proj"].write(to_gl(proj))
-        for belt, centre, alpha in drawn:
+        for belt, centre, alpha, _px in drawn:
             if alpha >= 1.0:
                 continue
             c, s = math.cos(belt.tilt), math.sin(belt.tilt)
