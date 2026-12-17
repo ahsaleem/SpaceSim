@@ -7,10 +7,10 @@ import sys
 import numpy as np
 
 from spacesim.core.collisions import CollisionEvent
-from spacesim.core.hierarchy import osculating_elements
+from spacesim.core.hierarchy import orbit_reference, osculating_elements
 from spacesim.core.maneuvers import BurnEvent
 from spacesim.core.scenario import ScenarioError, load_scenario
-from spacesim.core.units import DAY, KM, G
+from spacesim.core.units import DAY, KM
 
 FRAME_SECONDS = 1 / 60
 
@@ -26,7 +26,7 @@ def _report(sim) -> None:
         primary_id, el = result
         primary = w.get(primary_id)
         distance = np.linalg.norm(w.pos[row] - w.pos[w.index_of(primary_id)]) / KM
-        period = el.period(G * (primary.mass + body.mass)) / DAY
+        period = el.period(orbit_reference(w, body.id)[2]) / DAY
         period_txt = "inf" if math.isinf(period) else f"{period:.3f}"
         print(f"{body.name:<16} {primary.name:<12} {distance:>16,.0f} {el.e:>8.4f} {period_txt:>12}")
 

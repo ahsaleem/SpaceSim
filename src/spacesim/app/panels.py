@@ -30,8 +30,8 @@ from spacesim.app.settings import (
 from spacesim.app.state import AppState, Pending
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
 from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind
-from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.units import G, parse_quantity
+from spacesim.core.hierarchy import orbit_reference, osculating_elements
+from spacesim.core.units import parse_quantity
 from spacesim.core.world import World
 from spacesim.render.lighting import COLOR_TEMPERATURES, LightMode
 from spacesim.render.trails import Trails
@@ -151,7 +151,7 @@ def _orbit_readout(state: AppState, body: Body) -> None:
         imgui.text_disabled("Not orbiting anything.")
         return
     primary_id, el = osc
-    mu = G * (body.mass + world.get(primary_id).mass)
+    mu = orbit_reference(world, body.id)[2]
     _row("Around", world.get(primary_id).name)
     if not el.is_open:
         _row("Semi-major axis", format_distance(el.a))

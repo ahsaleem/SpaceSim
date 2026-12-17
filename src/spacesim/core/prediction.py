@@ -13,11 +13,11 @@ from enum import StrEnum
 import numpy as np
 
 from spacesim.core.collisions import CollisionEvent
-from spacesim.core.hierarchy import find_primary, osculating_elements
+from spacesim.core.hierarchy import find_primary, orbit_reference, osculating_elements
 from spacesim.core.maneuvers import BurnEvent, schedule
 from spacesim.core.propulsion import Maneuver
 from spacesim.core.simulation import Simulation
-from spacesim.core.units import DAY, G
+from spacesim.core.units import DAY
 from spacesim.core.world import World
 
 MAX_PREDICTION_STEPS = 20_000
@@ -92,10 +92,10 @@ def _period_term(world: World, craft_id: int) -> float:
     found = osculating_elements(world, craft_id)
     if found is None:
         return OPEN_HORIZON
-    primary_id, el = found
+    el = found[1]
     if el.is_open:
         return OPEN_HORIZON
-    period = el.period(G * (world.get(craft_id).mass + world.get(primary_id).mass))
+    period = el.period(orbit_reference(world, craft_id)[2])
     return HORIZON_PERIODS * period if math.isfinite(period) and period > 0 else OPEN_HORIZON
 
 
@@ -205,7 +205,7 @@ class Predictor:
 
     def _apsides(self, w: World) -> tuple[float | None, float | None]:
         """(periapsis, apoapsis) radii of the craft's osculating orbit about the reference."""
-        found = osculating_elements(w, self.craft_id) if _row(w, self.craft_id) is not None else None
+        found = osculating_elements(w, self.craft_id, circumbinary=False) if _row(w, self.craft_id) is not None else None
         if found is None or found[0] != self.path.reference_id:
             return None, None
         el = found[1]
@@ -268,7 +268,7 @@ class Predictor:
         self._label_boundary(len(p.times) - 2)
 
         primary_name, primary_radius, pe, ap = "", 0.0, None, None
-        found = osculating_elements(w, self.craft_id) if craft_row is not None else None
+        found = osculating_elements(w, self.craft_id, circumbinary=False) if craft_row is not None else None
         if found is not None:
             primary_id, el = found
             primary = w.get(primary_id)

@@ -10,8 +10,8 @@ import moderngl
 import numpy as np
 
 from spacesim.core.bodies import BodyKind
-from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.kepler import OrbitalElements, conic_points
+from spacesim.core.hierarchy import orbit_reference
+from spacesim.core.kepler import OrbitalElements, conic_points, state_to_elements
 from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
 from spacesim.render.camera import OrbitCamera
@@ -296,12 +296,14 @@ class Renderer:
                 except KeyError:
                     pass
             if options.show_orbits:
-                osc = osculating_elements(world, body.id)
-                if osc is not None:
-                    primary_id, el = osc
+                ref = orbit_reference(world, body.id)
+                if ref is not None:
+                    centre_pos, centre_vel, mu, _primary_id = ref
+                    row = world.index_of(body.id)
+                    el = state_to_elements(mu, world.pos[row] - centre_pos, world.vel[row] - centre_vel)
                     pts = conic_points(el, ORBIT_POINTS)
                     if pts.any():
-                        centre = world.pos[world.index_of(primary_id)] - origin
+                        centre = centre_pos - origin
                         rgba = (
                             SELECTED_ORBIT_COLOR
                             if body.id == selected_id
