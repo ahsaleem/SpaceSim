@@ -367,3 +367,61 @@ def test_result_slot_older_dialog_open_never_replaces_newer():
     assert slot.take(new) == (1, "current")
     assert slot.post(old, 1, "x", opened=1) and slot.post(new, 1, "y", opened=2)
     assert slot.take(old) is None and slot.take(new) == (1, "y")
+
+
+def test_import_sets_drag():
+    from spacesim.core.tle import tle_drag
+
+    s = _state()
+    recs = _iss()
+    rep = import_records(s, recs, default_parent(s.scenario.simulation.world))
+    world = s.scenario.simulation.world
+    assert world.bodies[world.index_of(rep.added[0])].drag == tle_drag(recs[0])
+
+
+def test_import_huge_bstar_does_not_abort_import(monkeypatch):
+    from types import SimpleNamespace
+
+    from spacesim.core import tle
+    from spacesim.core.bodies import MAX_DRAG
+    from spacesim.core.tle import TleRecord
+
+    rec = _iss()[0]
+    huge = TleRecord("HUGE", rec.line1, rec.line2)
+    real_drag = tle.tle_drag
+
+    def drag(r):  # SGP4 cannot propagate a huge B*, so fake only the B* read
+        if r.name != "HUGE":
+            return real_drag(r)
+        with monkeypatch.context() as m:
+            m.setattr(tle, "_satrec", lambda _r: SimpleNamespace(bstar=1e3))
+            return real_drag(r)
+
+    monkeypatch.setattr(tle_import, "tle_drag", drag)
+    s = _state()
+    rep = import_records(s, [rec, huge], default_parent(s.scenario.simulation.world))
+    world = s.scenario.simulation.world
+    assert len(rep.added) == 2 and rep.errors == []
+    assert world.bodies[world.index_of(rep.added[1])].drag == MAX_DRAG
+
+
+PLAIN_NOTE = (
+    "Imported satellites follow plain gravity here (Drag and J2 is off or this body has "
+    "neither), so they drift from their real positions over days."
+)
+
+
+def test_physics_note_depends_on_switch_and_parent():
+    from spacesim.app.tle_import import physics_note
+
+    earth = Body("Earth", BodyKind.PLANET, 5.97e24, 6.371e6, j2=1.08263e-3, atmosphere=True)
+    round_dry = Body("Rock", BodyKind.PLANET, 5.97e24, 6.371e6)
+    only_air = Body("Air", BodyKind.PLANET, 5.97e24, 6.371e6, atmosphere=True)
+    assert physics_note(False, earth) == PLAIN_NOTE
+    assert physics_note(True, round_dry) == PLAIN_NOTE
+    assert physics_note(True, None) == PLAIN_NOTE
+    on = physics_note(True, earth)
+    assert "J2" in on and "atmosphere" in on and "plain gravity" not in on
+    air = physics_note(True, only_air)
+    assert "atmosphere" in air and "J2" not in air
+    assert all(ord(c) < 128 for c in on + air + PLAIN_NOTE)

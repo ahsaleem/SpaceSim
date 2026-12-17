@@ -10,6 +10,7 @@ from spacesim.core.collisions import resolve_collisions
 from spacesim.core.events import Event
 from spacesim.core.integrators import leapfrog
 from spacesim.core.maneuvers import apply_burn
+from spacesim.core.perturbations import drag_timescale, j2_potential_energy
 from spacesim.core.units import G
 from spacesim.core.world import World
 
@@ -41,12 +42,14 @@ class Simulation:
         softening: float = 0.0,
         eta: float = 0.05,
         pause_before_burn: bool = False,
+        perturbations: bool = True,
     ) -> None:
         if not max_dt > 0:
             raise ValueError(f"max_dt must be > 0, got {max_dt}")
         if max_substeps < 1:
             raise ValueError(f"max_substeps must be >= 1, got {max_substeps}")
         self.world = world
+        self._perturbations = perturbations
         self.max_dt = max_dt
         self.max_substeps = max_substeps
         self.softening = softening
@@ -59,10 +62,21 @@ class Simulation:
         self.effective_warp: float = 0.0
         self._burn_pause_hit = False  # stopped before a burn; the next run_until fires it first
 
+    @property
+    def perturbations(self) -> bool:
+        return self._perturbations
+
+    @perturbations.setter
+    def perturbations(self, value: bool) -> None:
+        value = bool(value)
+        if value != self._perturbations:
+            self._perturbations = value
+            self.world.invalidate()  # cached accelerations include (or lack) the perturbations
+
     def step(self, dt: float) -> None:
-        leapfrog(self.world, dt, self.softening)
+        leapfrog(self.world, dt, self.softening, self._perturbations)
         self.world.time += dt
-        self.events.extend(resolve_collisions(self.world))
+        self.events.extend(resolve_collisions(self.world, burnup=self._perturbations))
 
     def next_dt(self, remaining: float) -> float:
         """Substep length: max_dt normally; during close encounters eta times the dynamical time.
@@ -74,13 +88,16 @@ class Simulation:
         w = self.world
         t0 = encounter_timescale(w)
         dt = self.eta * t0
-        if dt < self.max_dt:
-            pos, vel, acc = w.pos.copy(), w.vel.copy(), w.acc_cache
+        cap = 0.1 * drag_timescale(w) if self._perturbations else math.inf
+        if cap < dt:
+            dt = cap  # the drag cap binds: it does not depend on the encounter, so no trials
+        elif dt < self.max_dt:
+            pos, vel, acc, drag = w.pos.copy(), w.vel.copy(), w.acc_cache, w.drag_cache
             for _ in range(2):
-                leapfrog(w, min(dt, remaining), self.softening)
+                leapfrog(w, min(dt, remaining), self.softening, self._perturbations)
                 t1 = encounter_timescale(w)
-                w.pos, w.vel, w.acc_cache = pos.copy(), vel.copy(), acc
-                dt = self.eta * 0.5 * (t0 + t1)
+                w.pos, w.vel, w.acc_cache, w.drag_cache = pos.copy(), vel.copy(), acc, drag
+                dt = min(self.eta * 0.5 * (t0 + t1), cap)
         return max(min(self.max_dt, dt, remaining), self.max_dt * 1e-6)
 
     def advance(self, real_seconds: float, wall_budget: float | None = None) -> int:
@@ -177,7 +194,10 @@ class Simulation:
         return n
 
     def total_energy(self) -> float:
-        """Kinetic + pairwise potential energy of the massive bodies (test particles excluded)."""
+        """Kinetic + pairwise potential energy of the massive bodies (test particles excluded).
+
+        With perturbations on, the J2 potential is included; drag is not conserved and is not.
+        """
         w = self.world
         massive = w.massive
         m = np.array([b.mass for b in w.bodies])[massive]
@@ -187,4 +207,6 @@ class Simulation:
         for i in range(len(m)):
             r = np.linalg.norm(pos[i + 1 :] - pos[i], axis=1)
             potential -= G * m[i] * float(np.sum(m[i + 1 :] / r))
+        if self._perturbations:
+            potential += j2_potential_energy(w)
         return kinetic + potential

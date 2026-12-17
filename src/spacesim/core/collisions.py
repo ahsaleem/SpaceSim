@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from spacesim.core.bodies import BodyKind
+from spacesim.core.perturbations import BURNUP_ALTITUDE
 from spacesim.core.world import World
 
 
@@ -21,16 +22,29 @@ class CollisionEvent:
         return f"{self.absorbed_name} collided with {self.absorber_name}"
 
 
-def _overlapping_pairs(world: World) -> list[tuple[float, int, int]]:
-    """(distance, id_a, id_b) for each overlapping pair with at least one massive body."""
+def _reach(world: World, burnup: bool) -> np.ndarray:
+    """(N, M) touching distance between each body and each massive body."""
+    radius = world.radius
+    source_rows = np.flatnonzero(world.massive)
+    reach = radius[:, None] + radius[source_rows][None, :]
+    if burnup:
+        air = world.atmosphere[source_rows] & (radius[source_rows] > 0)
+        reach = reach + BURNUP_ALTITUDE * (world.test_particle[:, None] & air[None, :])
+    return reach
+
+
+def _overlapping_pairs(world: World, burnup: bool) -> list[tuple[float, int, int]]:
+    """(distance, id_a, id_b) for each overlapping pair with at least one massive body.
+
+    With burnup, a test particle touches an atmosphere body BURNUP_ALTITUDE above its surface.
+    """
     massive = world.massive
     if not massive.any():
         return []
     source_rows = np.flatnonzero(massive)
     d = world.pos[source_rows][None, :, :] - world.pos[:, None, :]
     dist = np.linalg.norm(d, axis=2)  # (N, M)
-    radius = world.radius
-    touching = dist < radius[:, None] + radius[source_rows][None, :]
+    touching = dist < world.cached(f"collision_reach_{burnup}", lambda: _reach(world, burnup))
     pairs: dict[frozenset[int], tuple[float, int, int]] = {}
     for row, col in zip(*np.nonzero(touching), strict=True):
         a, b = world.bodies[row].id, world.bodies[source_rows[col]].id
@@ -39,10 +53,12 @@ def _overlapping_pairs(world: World) -> list[tuple[float, int, int]]:
     return sorted(pairs.values())
 
 
-def resolve_collisions(world: World) -> list[CollisionEvent]:
+def resolve_collisions(world: World, burnup: bool = False) -> list[CollisionEvent]:
+    """Merge or destroy overlapping bodies. With burnup (perturbations on), test particles
+    below BURNUP_ALTITUDE over an atmosphere body are destroyed as if they hit its surface."""
     events: list[CollisionEvent] = []
     gone: set[int] = set()
-    for _, a_id, b_id in _overlapping_pairs(world):
+    for _, a_id, b_id in _overlapping_pairs(world, burnup):
         if a_id in gone or b_id in gone:
             continue
         a, b = world.get(a_id), world.get(b_id)

@@ -9,7 +9,7 @@ import numpy as np
 
 from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.state import AppState
-from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind
+from spacesim.core.bodies import MAX_DRAG, MAX_J2, TEST_PARTICLE_KINDS, Body, BodyKind
 from spacesim.core.collisions import CollisionEvent
 from spacesim.core.events import Event
 from spacesim.core.kepler import OrbitalElements, elements_to_state, state_to_elements
@@ -214,6 +214,31 @@ def set_appearance(
         body.rotation_period = max(0.0, float(rotation_period))
     if emits_light is not None:
         body.emits_light = bool(emits_light)
+    world.invalidate()
+    state.mark_dirty()
+
+
+def set_physics(
+    state: AppState,
+    body_id: int,
+    *,
+    j2: float | None = None,
+    atmosphere: bool | None = None,
+    drag: float | None = None,
+) -> None:
+    """Change a body's J2, atmosphere flag or drag; None stays as is. A bad value raises ValueError, no change."""
+    world = _world(state)
+    body = world.get(body_id)
+    if j2 is not None and not (math.isfinite(j2) and 0.0 <= j2 < MAX_J2):
+        raise ValueError(f"j2 must be in [0, {MAX_J2}), got {j2}")
+    if drag is not None and not (math.isfinite(drag) and 0.0 <= drag <= MAX_DRAG):
+        raise ValueError(f"drag must be in [0, {MAX_DRAG:g}] m^2/kg, got {drag}")
+    if j2 is not None:
+        body.j2 = float(j2)
+    if atmosphere is not None:
+        body.atmosphere = bool(atmosphere)
+    if drag is not None:
+        body.drag = float(drag)
     world.invalidate()
     state.mark_dirty()
 

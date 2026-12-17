@@ -140,3 +140,41 @@ def test_pre_1970_epoch_does_not_raise():
     recs, errs = parse_tle_text(f"VANGUARD 1\n{l1}\n{l2}\n")
     assert errs == []
     assert tle_epoch(recs[0]) == datetime(1965, 1, 1, 12, tzinfo=UTC)
+
+
+def _with_bstar(bstar_field: str):
+    """The ISS fixture with line 1's B* field replaced and its checksum fixed."""
+    from spacesim.core.tle import TleRecord, _checksum
+
+    body = L1[:53] + bstar_field + L1[61:68]
+    return TleRecord("X", body + str(_checksum(body + "0")), L2)
+
+
+def test_tle_drag_from_positive_bstar():
+    from spacesim.core.tle import tle_drag
+
+    assert tle_drag(_with_bstar(" 10000-3")) == pytest.approx(2e-4 / 0.15696615)
+
+
+def test_tle_drag_default_for_nonpositive_bstar():
+    from spacesim.core.tle import tle_drag
+
+    assert tle_drag(_iss()) == 0.01
+
+
+def test_tle_drag_caps_huge_bstar():
+    from spacesim.core.bodies import MAX_DRAG
+    from spacesim.core.tle import tle_drag
+
+    assert tle_drag(_with_bstar(" 99999 9")) == MAX_DRAG
+
+
+@pytest.mark.parametrize("bstar", [0.0, -1e-4, float("nan"), float("inf"), float("-inf")])
+def test_tle_drag_default_for_unusable_bstar(bstar, monkeypatch):
+    from types import SimpleNamespace
+
+    from spacesim.core import tle
+    from spacesim.core.perturbations import DEFAULT_DRAG
+
+    monkeypatch.setattr(tle, "_satrec", lambda rec: SimpleNamespace(bstar=bstar))
+    assert tle.tle_drag(_iss()) == DEFAULT_DRAG

@@ -61,7 +61,7 @@ gives a readable error instead of being ignored.
 - **Bodies:** the body hierarchy as submenus (Focus, Edit..., Remove... for each body), then Add body...
   (`Ctrl+A`). Remove asks for confirmation and says what happens to the body's children.
 - **Simulation:** Play/Pause, Speed, Reset to start (`Ctrl+R`), Settings... (name, max step, max
-  substeps, start paused).
+  substeps, start paused, pause before each burn, Drag and J2).
 - **View:** toggle orbit lines, trails and exaggerated body sizes; Lighting & display...
 
 ### Add body
@@ -130,9 +130,33 @@ File > **Import satellites (TLE)...** opens a dialog with three sources:
 
 The dialog lists how many satellites are ready and what is wrong with the rest. Choose the **Parent** planet
 and press **Import**. At most 1,000 satellites are imported at a time ("Only the first 1,000 will be
-imported"). Imported satellites follow plain gravity (no drag or J2), so they drift from their real
-positions over days. If the scenario has no date yet, importing sets one, so that now is the first
+imported"). Imported satellites feel Earth's J2 and a simple atmosphere
+(see Drag and J2 below), so they stay near their real tracks for days but slowly drift. If the scenario has no date yet, importing sets one, so that now is the first
 satellite's TLE epoch.
+
+### Drag and J2
+
+Two small perturbations make orbits behave like real ones:
+
+- **J2 oblateness.** A planet that is not perfectly round (Earth bulges at the equator) tugs on
+  satellites unevenly, so their orbital planes slowly turn (nodal regression) and their perigees rotate.
+- **Atmospheric drag.** A body with *atmosphere* slows satellites and asteroids that pass through its
+  air, using a standard density table up to 2,000 km of altitude. Low orbits decay; high ones are
+  untouched.
+
+Simulation > Settings... has a **Drag and J2** checkbox (on by default) that switches both off for
+plain gravity. The Inspector's **Physics** section edits them per body: planets, moons and stars get a
+**J2** value and an **Atmosphere** checkbox, and satellites and asteroids get **Drag (Cd*A/m)** in
+m^2/kg (0 = no drag, at most 100).
+
+In scenario files, bodies take `j2` (dimensionless, below 0.1), `pole` (spin axis, default +z),
+`atmosphere` (true/false) and `drag` (m^2/kg); the top level takes `perturbations = false` to turn the
+whole thing off. The bundled scenarios give Earth `j2 = 1.08263e-3` and `atmosphere = true`.
+
+Imported TLE satellites get their drag from the element set's B* term (Cd*A/m = 2 B* / 0.15696615,
+capped at 100 m^2/kg), or a default of 0.01 m^2/kg when B* is zero or negative. Measured against SGP4,
+the ISS after 3 days is 28 km off with drag and J2, versus 2,410 km with plain gravity, and the
+modelled nodal regression is within 0.5 % of theory.
 
 ## Headless CLI
 

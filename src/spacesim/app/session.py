@@ -10,7 +10,7 @@ from typing import Literal
 
 from spacesim.app import commands
 from spacesim.app.state import AppState, Pending
-from spacesim.core.bodies import Body, BodyKind
+from spacesim.core.bodies import EARTH_J2, Body, BodyKind
 from spacesim.core.scenario import Scenario, load_scenario, loads_scenario
 from spacesim.core.simulation import Simulation
 from spacesim.core.units import M_EARTH
@@ -33,6 +33,8 @@ class CentralBody:
     radius: float = 6.371e6
     rotation_period: float = 86164.1
     texture: str | None = "earth_day.jpg"
+    j2: float = EARTH_J2
+    atmosphere: bool = True
 
 
 def is_bundled(path: Path | None) -> bool:
@@ -95,6 +97,7 @@ def apply_settings(
     max_substeps: int,
     start_paused: bool,
     pause_before_burn: bool,
+    perturbations: bool,
 ) -> None:
     """Apply the Settings dialog. Raises ValueError naming the field; on error nothing changes."""
     name = name.strip()
@@ -109,6 +112,7 @@ def apply_settings(
     sim.max_dt = max_dt
     sim.max_substeps = max_substeps
     sim.pause_before_burn = pause_before_burn
+    sim.perturbations = perturbations
     state.scenario.start_paused = start_paused
     state.mark_dirty()
 
@@ -131,6 +135,8 @@ def new_simulation(
                     radius=c.radius,
                     texture=c.texture,
                     rotation_period=c.rotation_period,
+                    j2=c.j2,
+                    atmosphere=c.atmosphere,
                 ),
                 [0.0, 0.0, 0.0],
                 [0.0, 0.0, 0.0],

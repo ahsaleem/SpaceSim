@@ -15,14 +15,15 @@ from spacesim.core.kepler import OrbitalElements, elements_to_state, mean_to_tru
 from spacesim.core.maneuvers import schedule
 from spacesim.core.propulsion import Engine, Maneuver
 from spacesim.core.simulation import Simulation
+from spacesim.core.tle import equatorial_to_ecliptic
 from spacesim.core.units import G, parse_quantity
 from spacesim.core.world import World
 
 _TOP_KEYS = {"name", "description", "time", "max_dt", "max_substeps", "barycentric", "body",
-             "epoch", "frame", "start_paused", "pause_before_burn"}
+             "epoch", "frame", "start_paused", "pause_before_burn", "perturbations"}
 _BODY_KEYS = {
     "name", "kind", "mass", "radius", "parent", "color", "texture", "rotation_period",
-    "orbit", "state", "emits_light", "engine", "maneuver",
+    "orbit", "state", "emits_light", "engine", "maneuver", "j2", "pole", "atmosphere", "drag",
 }
 _ENGINE_KEYS = {"isp", "propellant"}
 _MANEUVER_KEYS = {"time", "prograde", "normal", "radial"}
@@ -53,6 +54,20 @@ def _required(raw: dict, key: str) -> Any:
     if key not in raw:
         raise ValueError(f"missing '{key}'")
     return raw[key]
+
+
+def _frame_pole(frame: str) -> tuple[float, float, float]:
+    """Default spin axis: the frame's z axis, i.e. Earth's celestial pole when ecliptic."""
+    z = np.array([0.0, 0.0, 1.0])
+    if frame == "ecliptic":
+        z = equatorial_to_ecliptic(z)
+    return (float(z[0]), float(z[1]), float(z[2]))
+
+
+def _number(value: Any, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ScenarioError(f"'{what}' must be a plain number")
+    return float(value)
 
 
 def _vector(value: Any, what: str) -> np.ndarray:
@@ -116,7 +131,7 @@ def _make_maneuvers(raw: Any, epoch: datetime | None) -> list[Maneuver]:
     return out
 
 
-def _make_body(raw: dict, epoch: datetime | None = None) -> Body:
+def _make_body(raw: dict, frame: str, epoch: datetime | None = None) -> Body:
     kind_name = _required(raw, "kind")
     try:
         kind = BodyKind(kind_name)
@@ -134,6 +149,10 @@ def _make_body(raw: dict, epoch: datetime | None = None) -> Body:
     emits_light = raw.get("emits_light", False)
     if not isinstance(emits_light, bool):
         raise ScenarioError("'emits_light' must be true or false")
+    atmosphere = raw.get("atmosphere", False)
+    if not isinstance(atmosphere, bool):
+        raise ScenarioError("'atmosphere' must be true or false")
+    pole = tuple(_vector(raw["pole"], "pole")) if "pole" in raw else _frame_pole(frame)
     engine = _make_engine(raw["engine"]) if "engine" in raw else None
     maneuvers = _make_maneuvers(raw["maneuver"], epoch) if "maneuver" in raw else []
     if maneuvers and engine is None:
@@ -148,6 +167,10 @@ def _make_body(raw: dict, epoch: datetime | None = None) -> Body:
         rotation_period=parse_quantity(raw.get("rotation_period", 0.0), "s"),
         emits_light=emits_light,
         engine=engine,
+        j2=_number(raw.get("j2", 0.0), "j2"),
+        pole=pole,
+        atmosphere=atmosphere,
+        drag=_number(raw.get("drag", 0.0), "drag"),
     )
     for m in maneuvers:
         schedule(body, m)
@@ -224,6 +247,9 @@ def loads_scenario(text: str) -> Scenario:
     pause_before_burn = data.get("pause_before_burn", False)
     if not isinstance(pause_before_burn, bool):
         raise ScenarioError("'pause_before_burn' must be true or false")
+    perturbations = data.get("perturbations", True)
+    if not isinstance(perturbations, bool):
+        raise ScenarioError("'perturbations' must be true or false")
     entries = data.get("body", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise ScenarioError("'body' must be a list of [[body]] tables")
@@ -244,7 +270,7 @@ def loads_scenario(text: str) -> Scenario:
     for name in _resolution_order(raws):
         raw = raws[name]
         try:
-            body = _make_body(raw, epoch)
+            body = _make_body(raw, frame, epoch)
             parent_name = raw.get("parent")
             if parent_name is None:
                 if "orbit" in raw:
@@ -279,6 +305,7 @@ def loads_scenario(text: str) -> Scenario:
             max_dt=parse_quantity(data.get("max_dt", 10.0), "s"),
             max_substeps=int(data.get("max_substeps", 500)),
             pause_before_burn=pause_before_burn,
+            perturbations=perturbations,
         )
     except (ValueError, TypeError) as exc:
         raise ScenarioError(str(exc)) from None
@@ -304,6 +331,7 @@ def load_scenario(path: str | Path) -> Scenario:
 def dumps_scenario(scenario: Scenario) -> str:
     sim = scenario.simulation
     world = sim.world
+    default_pole = _frame_pole(scenario.frame)
     bodies = []
     for row, b in enumerate(world.bodies):
         pos, vel = world.pos[row].copy(), world.vel[row].copy()
@@ -321,6 +349,14 @@ def dumps_scenario(scenario: Scenario) -> str:
             entry["rotation_period"] = b.rotation_period
         if b.emits_light:
             entry["emits_light"] = True
+        if b.j2 > 0:
+            entry["j2"] = b.j2
+        if np.abs(np.array(b.pole) - np.array(default_pole)).max() > 1e-9:
+            entry["pole"] = list(b.pole)
+        if b.atmosphere:
+            entry["atmosphere"] = True
+        if b.drag > 0:
+            entry["drag"] = b.drag
         if b.engine is not None:
             entry["engine"] = {"isp": float(b.engine.isp), "propellant": float(b.engine.propellant)}
         if b.maneuvers:
@@ -343,6 +379,8 @@ def dumps_scenario(scenario: Scenario) -> str:
         doc["start_paused"] = True
     if sim.pause_before_burn:
         doc["pause_before_burn"] = True
+    if not sim.perturbations:
+        doc["perturbations"] = False
     doc |= {
         "time": world.time,
         "max_dt": sim.max_dt,

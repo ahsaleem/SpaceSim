@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
+from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind, schwarzschild_radius
 
 
 class World:
@@ -15,6 +15,8 @@ class World:
         self.pos = np.zeros((0, 3), dtype=np.float64)
         self.vel = np.zeros((0, 3), dtype=np.float64)
         self.acc_cache: np.ndarray | None = None
+        # (drag acceleration, drag timescale) from the last force evaluation; see perturbations
+        self.drag_cache: tuple[np.ndarray, float] | None = None
         self._index: dict[int, int] = {}
         self._next_id = 0
         self.edits: int = 0  # bumped by invalidate(): stepping alone never changes it
@@ -128,12 +130,17 @@ class World:
         """Drop cached arrays. Call after editing Body fields or pos/vel by hand."""
         self._arrays.clear()
         self.acc_cache = None
+        self.drag_cache = None
         self.edits += 1
 
     def _cached(self, key: str, build) -> np.ndarray:
         if key not in self._arrays:
             self._arrays[key] = build()
         return self._arrays[key]
+
+    def cached(self, key: str, build):
+        """A value derived from Body fields, built on first use and dropped by invalidate()."""
+        return self._cached(key, build)
 
     @property
     def mu(self) -> np.ndarray:
@@ -147,4 +154,39 @@ class World:
     def radius(self) -> np.ndarray:
         return self._cached(
             "radius", lambda: np.array([b.radius for b in self.bodies], dtype=np.float64)
+        )
+
+    @property
+    def j2(self) -> np.ndarray:
+        return self._cached("j2", lambda: np.array([b.j2 for b in self.bodies], dtype=np.float64))
+
+    @property
+    def pole(self) -> np.ndarray:
+        return self._cached(
+            "pole", lambda: np.array([b.pole for b in self.bodies], dtype=np.float64).reshape(-1, 3)
+        )
+
+    @property
+    def atmosphere(self) -> np.ndarray:
+        return self._cached("atmosphere", lambda: np.array([b.atmosphere for b in self.bodies], dtype=bool))
+
+    @property
+    def drag(self) -> np.ndarray:
+        return self._cached("drag", lambda: np.array([b.drag for b in self.bodies], dtype=np.float64))
+
+    @property
+    def spin(self) -> np.ndarray:
+        """Angular rate in rad/s (0 when the body does not spin)."""
+        return self._cached(
+            "spin",
+            lambda: np.array(
+                [2 * np.pi / b.rotation_period if b.rotation_period > 0 else 0.0 for b in self.bodies],
+                dtype=np.float64,
+            ),
+        )
+
+    @property
+    def test_particle(self) -> np.ndarray:
+        return self._cached(
+            "test_particle", lambda: np.array([b.kind in TEST_PARTICLE_KINDS for b in self.bodies], dtype=bool)
         )

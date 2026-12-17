@@ -129,23 +129,23 @@ def test_apply_settings_validates_and_applies():
     s = _state()
     sim = s.scenario.simulation
     s.dirty = False
-    session.apply_settings(s, "Renamed", 5.0, 100, True, False)
+    session.apply_settings(s, "Renamed", 5.0, 100, True, False, True)
     assert (s.scenario.name, sim.max_dt, sim.max_substeps) == ("Renamed", 5.0, 100)
     assert s.scenario.start_paused and s.dirty
     with pytest.raises(ValueError, match="max step"):
-        session.apply_settings(s, "x", 0.0, 100, False, False)
+        session.apply_settings(s, "x", 0.0, 100, False, False, True)
     with pytest.raises(ValueError, match="max substeps"):
-        session.apply_settings(s, "x", 5.0, 0, False, False)
+        session.apply_settings(s, "x", 5.0, 0, False, False, True)
     with pytest.raises(ValueError, match="name"):
-        session.apply_settings(s, "  ", 5.0, 100, False, False)
+        session.apply_settings(s, "  ", 5.0, 100, False, False, True)
     assert sim.max_dt == 5.0 and s.scenario.name == "Renamed"  # failures change nothing
 
 
 def test_apply_settings_sets_pause_before_burn():
     s = _state()
-    session.apply_settings(s, "N", 10.0, 500, False, True)
+    session.apply_settings(s, "N", 10.0, 500, False, True, True)
     assert s.scenario.simulation.pause_before_burn
-    session.apply_settings(s, "N", 10.0, 500, False, False)
+    session.apply_settings(s, "N", 10.0, 500, False, False, True)
     assert not s.scenario.simulation.pause_before_burn
 
 
@@ -153,7 +153,7 @@ def test_start_paused_survives_save_load_and_new_and_reset():
     from spacesim.core.scenario import dumps_scenario, loads_scenario
 
     s = _state()
-    session.apply_settings(s, "P", 10.0, 500, True, False)
+    session.apply_settings(s, "P", 10.0, 500, True, False, True)
     again = loads_scenario(dumps_scenario(s.scenario))
     assert again.start_paused and again.simulation.paused
     assert "start_paused" not in dumps_scenario(_state().scenario)
@@ -197,3 +197,34 @@ def test_cancel_returns_none_and_clears_pending():
     session.request(s, Pending.NEW)
     assert session.resolve(s, "cancel", lambda st: None) is None
     assert s.pending is None and s.dirty
+
+
+def test_single_planet_template_earth_physics():
+    from spacesim.core.bodies import EARTH_J2
+
+    s = _state()
+    session.new_simulation(s, session.Template.SINGLE_PLANET, "Earth only")
+    (b,) = s.scenario.simulation.world.bodies
+    assert b.j2 == EARTH_J2 and b.atmosphere is True
+
+
+def test_custom_central_body_has_no_j2():
+    from spacesim.app.add_body import central_from_text
+
+    c = central_from_text("Mars", "6.417e23", "kg", "3389.5", "km", "1.03", None)
+    assert c.j2 == 0.0 and c.atmosphere is False
+    earth = central_from_text("Earth", "1", "Earth masses", "1", "km", "1", None)
+    assert earth.j2 > 0 and earth.atmosphere is True
+
+
+def test_settings_toggle_perturbations_invalidates():
+    s = _state()
+    sim = s.scenario.simulation
+    _ = sim.world.j2  # warm the cache
+    assert sim.perturbations
+    s.dirty = False
+    session.apply_settings(s, "N", 10.0, 500, False, False, False)
+    assert not sim.perturbations and s.dirty
+    assert not sim.world._arrays  # cached accelerations dropped
+    session.apply_settings(s, "N", 10.0, 500, False, False, True)
+    assert sim.perturbations

@@ -257,3 +257,65 @@ def test_huge_delta_v_in_a_scenario_is_a_readable_error():
     node = '[[body.maneuver]]\ntime = 7200\nprograde = "1e200 m/s"\n'
     with pytest.raises(ScenarioError, match="10,000 km/s"):
         _scn(_craft(nodes=node))
+
+
+
+def _planet_doc(extra="", head=""):
+    # top-level keys must precede the [[body]] table
+    return f'{head}\nname = "t"\n[[body]]\nname = "P"\nkind = "planet"\nmass = "1 Mearth"\nradius = "6371 km"\n{extra}\n'
+
+
+def test_physics_keys_round_trip():
+    sc = loads_scenario(_planet_doc('j2 = 1.0e-3\natmosphere = true\ndrag = 0.01\npole = [0, 1, 0]'))
+    b = sc.simulation.world.find("P")
+    assert (b.j2, b.atmosphere, b.drag) == (1.0e-3, True, 0.01)
+    assert b.pole == pytest.approx((0.0, 1.0, 0.0))
+    b2 = loads_scenario(dumps_scenario(sc)).simulation.world.find("P")
+    assert (b2.j2, b2.atmosphere, b2.drag) == (1.0e-3, True, 0.01)
+    assert b2.pole == pytest.approx((0.0, 1.0, 0.0))
+
+
+@pytest.mark.parametrize("frame", ["equatorial", "ecliptic"])
+def test_pole_defaults_by_frame(frame):
+    from spacesim.core.tle import OBLIQUITY_J2000 as eps
+    b = loads_scenario(_planet_doc(head=f'frame = "{frame}"')).simulation.world.find("P")
+    want = (0.0, 0.0, 1.0) if frame == "equatorial" else (0.0, np.sin(eps), np.cos(eps))
+    assert b.pole == pytest.approx(want, abs=1e-6)
+    # a default pole is not written back
+    text = dumps_scenario(loads_scenario(_planet_doc(head=f'frame = "{frame}"')))
+    assert "pole" not in text
+
+
+@pytest.mark.parametrize(("extra", "match"), [
+    ('drag = nan', "drag"),
+    ('drag = "0.01 m"', "drag"),
+    ('j2 = -1.0e-3', "j2"),
+    ('pole = [0, 0, 0]', "pole"),
+    ('atmosphere = "yes"', "atmosphere"),
+])
+def test_bad_physics_values_are_scenario_errors(extra, match):
+    with pytest.raises(ScenarioError, match=match):
+        loads_scenario(_planet_doc(extra))
+
+
+def test_old_file_saves_without_new_keys():
+    text = dumps_scenario(loads_scenario(MINI))
+    for key in ("j2", "pole", "atmosphere", "drag", "perturbations"):
+        assert key not in text
+
+
+def test_perturbations_flag_round_trip():
+    off = loads_scenario(_planet_doc(head="perturbations = false"))
+    assert off.simulation.perturbations is False
+    assert "perturbations = false" in dumps_scenario(off)
+    assert loads_scenario(dumps_scenario(off)).simulation.perturbations is False
+    assert loads_scenario(_planet_doc()).simulation.perturbations is True
+    with pytest.raises(ScenarioError, match="perturbations"):
+        loads_scenario(_planet_doc(head='perturbations = "no"'))
+
+
+@pytest.mark.parametrize("name", ["earth_moon", "solar_system", "leo_to_geo"])
+def test_bundled_earth_has_j2_and_atmosphere(name):
+    earth = load_scenario(SCENARIO_DIR / f"{name}.toml").simulation.world.find("Earth")
+    assert earth.j2 == pytest.approx(1.08263e-3)
+    assert earth.atmosphere is True

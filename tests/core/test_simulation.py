@@ -233,3 +233,35 @@ def test_near_node_at_large_time_is_integrated_not_jumped():
     moved = np.linalg.norm(w.pos[w.index_of(sat)] - before)
     assert n == 1 and burns(sim)[0].time == 1e8 + 0.05
     assert moved == pytest.approx(math.sqrt(G * M_EARTH / R0) * 0.05, rel=1e-3)
+
+
+def _energy_drift(sim, steps):
+    e0 = sim.total_energy()
+    sim.run_until(sim.world.time + 1e12, steps)
+    return abs((sim.total_energy() - e0) / e0)
+
+
+def test_energy_counts_j2_potential_earth_moon():
+    from spacesim.core.scenario import load_scenario
+    from spacesim.paths import SCENARIO_DIR
+
+    sim = load_scenario(SCENARIO_DIR / "earth_moon.toml").simulation
+    assert any(b.j2 > 0 for b in sim.world.bodies)
+    sim.pause_before_burn = False
+    for b in sim.world.bodies:
+        b.drag = 0.0
+    sim.world.invalidate()
+    assert _energy_drift(sim, 1000) < 1e-10
+
+
+def test_energy_counts_j2_potential_close_moon():
+    from spacesim.core.bodies import EARTH_J2
+    from spacesim.core.kepler import OrbitalElements, elements_to_state
+
+    w = World()
+    w.add(Body("Earth", "planet", M_EARTH, R_EARTH, j2=EARTH_J2, pole=(0, 0.3, 1)), [0, 0, 0], [0, 0, 0])
+    mu = G * (M_EARTH + 7.3e22)
+    r, v = elements_to_state(mu, OrbitalElements.from_a(8 * R_EARTH, 0.0, 0.7))
+    w.add(Body("Moon", "moon", 7.3e22, 1.7e6), r, v)
+    sim = Simulation(w, max_dt=10.0)  # circular: leapfrog's own energy error stays ~1e-12
+    assert _energy_drift(sim, 1000) < 1e-10

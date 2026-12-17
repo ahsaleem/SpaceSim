@@ -4,7 +4,7 @@ from pathlib import Path
 
 from imgui_bundle import imgui
 
-from spacesim.app import commands, engine_panel, tle_dialog
+from spacesim.app import commands, engine_panel, panels, tle_dialog
 from spacesim.app.prediction_view import update_prediction
 from spacesim.app.state import AppState
 from spacesim.app.viewport import Viewport
@@ -73,3 +73,14 @@ def test_viewport_prediction_labels_draw(imgui_frames):
         Viewport._prediction_labels(None, state, 0.0, 0.0, 800, 600)
 
     imgui_frames.run(draw, frames=2)
+
+
+def test_inspector_physics_section_smoke(imgui_frames):
+    state = leo_state()
+    world = state.scenario.simulation.world
+    earth, sat = world.find("Earth"), world.find("Transfer Stage")
+    sat.drag = 0.02
+    for body in (earth, sat):
+        commands.select(state, body.id)
+        imgui_frames.run(lambda: panels.inspector_panel(state), frames=3)
+    assert panels._physics_edit["error"] == ""

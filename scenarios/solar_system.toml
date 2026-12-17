@@ -39,6 +39,8 @@ radius = "6371 km"
 texture = "earth_day.jpg"
 rotation_period = "86164 s"
 color = [0.3, 0.5, 1.0]
+j2 = 1.08263e-3
+atmosphere = true
 orbit = { a = "1.00000261 AU", e = 0.01671123, i = 0, raan = 0, argp = 102.93768193, M = 357.52688973 }
 
 [[body]]
