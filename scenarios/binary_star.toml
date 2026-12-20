@@ -1,0 +1,42 @@
+name = "Binary star"
+description = "Two stars (1.0 and 0.8 solar masses) on a 0.2 AU circular orbit, a circumbinary planet at 1.5 AU and a belt around the pair."
+frame = "ecliptic"
+max_dt = "1 h"
+start_paused = true
+
+# The lighter star has the heavier one as its parent: the pair is only recognised as a binary
+# because the masses are unequal and the parent link says which is the primary.
+
+[[body]]
+name = "Star A"
+kind = "star"
+mass = "1.0 Msun"
+radius = "695700 km"
+color = [1.0, 0.85, 0.4]
+
+[[body]]
+name = "Star B"
+kind = "star"
+parent = "Star A"
+mass = "0.8 Msun"
+radius = "560000 km"
+color = [1.0, 0.6, 0.3]
+orbit = { a = "0.2 AU" }
+
+# Circumbinary planet: placed by state so its speed matches the pair's combined mass.
+# Position and velocity are relative to Star A (the pair's barycentre is 0.0889 AU from it).
+[[body]]
+name = "Tatooine"
+kind = "planet"
+parent = "Star A"
+mass = "1 Mearth"
+radius = "6371 km"
+color = [0.4, 0.6, 0.95]
+state = { pos = [237694394556.667, 0.0, 0.0], vel = [0.0, 72341.5386, 0.0] }
+
+[[belt]]
+name = "Outer belt"
+parent = ["Star A", "Star B"]
+inner = "2.5 AU"
+outer = "3.5 AU"
+count = 8000

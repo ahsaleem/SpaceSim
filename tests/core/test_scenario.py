@@ -447,3 +447,76 @@ def test_rings_opacity_bounds():
     for bad in (-0.1, 1.1, float("nan")):
         with pytest.raises(ValueError, match="opacity"):
             Rings(inner=1e7, outer=2e7, opacity=bad)
+
+
+def test_bundled_saturn_loads_with_rings():
+    from spacesim.core.hierarchy import osculating_elements
+
+    w = load_scenario(SCENARIO_DIR / "saturn.toml").simulation.world
+    saturn = w.find("Saturn")
+    assert saturn.rings is not None
+    assert (saturn.rings.inner, saturn.rings.outer) == pytest.approx((74.5e6, 136.78e6))
+    assert saturn.pole == pytest.approx((0.08548, 0.07324, 0.99364), abs=1e-4)
+    ring_normal = np.array(saturn.pole)
+    for name in ("Mimas", "Enceladus", "Tethys", "Dione", "Rhea", "Titan"):
+        moon = w.find(name)
+        assert find_primary(w, moon.id) == saturn.id
+        rel = w.pos[w.index_of(moon.id)] - w.pos[w.index_of(saturn.id)]
+        vel = w.vel[w.index_of(moon.id)] - w.vel[w.index_of(saturn.id)]
+        h = np.cross(rel, vel)
+        # orbit lies in the ring plane: angular momentum is along the pole
+        assert abs(h @ ring_normal) / np.linalg.norm(h) == pytest.approx(1.0, abs=1e-6)
+        assert osculating_elements(w, moon.id)[1].e == pytest.approx(0.0, abs=1e-6)
+
+
+def test_bundled_binary_star_circumbinary_reference():
+    from spacesim.core.hierarchy import orbit_reference, tight_binaries
+
+    sc = load_scenario(SCENARIO_DIR / "binary_star.toml")
+    assert sc.start_paused
+    w = sc.simulation.world
+    a, b, planet = w.find("Star A"), w.find("Star B"), w.find("Tatooine")
+    assert (a.mass, b.mass) == pytest.approx((1.98847e30, 0.8 * 1.98847e30))
+    assert b.parent_id == a.id
+    assert find_primary(w, b.id) == a.id
+    assert find_primary(w, a.id) is None
+    assert tight_binaries(w) == [(a.id, b.id)] or tight_binaries(w) == [(b.id, a.id)]
+    centre, _vel, mu, primary = orbit_reference(w, planet.id)
+    assert primary == a.id
+    ia, ib = w.index_of(a.id), w.index_of(b.id)
+    barycentre = (a.mass * w.pos[ia] + b.mass * w.pos[ib]) / (a.mass + b.mass)
+    np.testing.assert_allclose(centre, barycentre)
+    assert mu == pytest.approx(6.6743e-11 * (a.mass + b.mass + planet.mass))
+    # the planet is bound and near-circular about the barycentre, not about Star A alone
+    rel = w.pos[w.index_of(planet.id)] - centre
+    v2 = float(np.sum((w.vel[w.index_of(planet.id)] - _vel) ** 2))
+    energy = v2 / 2 - mu / float(np.linalg.norm(rel))
+    assert -mu / (2 * energy) == pytest.approx(1.5 * 1.495978707e11, rel=0.01)
+    (belt,) = w.belts
+    assert belt.parent_ids == (a.id, b.id)
+    assert belt.count == 8000
+
+
+def test_solar_system_has_belt_and_halley():
+    w = load_scenario(SCENARIO_DIR / "solar_system.toml").simulation.world
+    (belt,) = w.belts
+    assert belt.name == "Main belt"
+    assert belt.parent_ids == (w.find("Sun").id,)
+    assert belt.count == 12000
+    assert belt.max_e == pytest.approx(0.15)
+    assert math.degrees(belt.spread) == pytest.approx(6.0)
+    halley = w.find("Halley's Comet")
+    assert halley.comet
+    assert halley.kind.value == "asteroid"
+    sun = w.find("Sun")
+    assert halley.parent_id == sun.id
+
+
+def test_all_bundled_scenarios_under_rock_cap():
+    from spacesim.core.belts import MAX_TOTAL_ROCKS
+
+    paths = sorted(SCENARIO_DIR.glob("*.toml"))
+    assert len(paths) >= 6
+    for path in paths:
+        w = load_scenario(path).simulation.world
+        assert sum(b.count for b in w.belts) <= MAX_TOTAL_ROCKS, path.name

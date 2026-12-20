@@ -1,7 +1,7 @@
 name = "Solar System"
 epoch = "2000-01-01T12:00:00Z"
 frame = "ecliptic"
-description = "The Sun, eight planets and the Moon, from JPL approximate J2000 elements (ecliptic frame)."
+description = "The Sun, eight planets, the Moon, the main asteroid belt and Halley's Comet, from JPL approximate J2000 elements (ecliptic frame)."
 max_dt = "1 h"
 
 [[body]]
@@ -97,3 +97,22 @@ radius = "1737.4 km"
 texture = "moon.jpg"
 color = [0.7, 0.7, 0.7]
 orbit = { a = "384400 km", e = 0.0549, i = 5.145 }
+
+[[body]]
+name = "Halley's Comet"
+kind = "asteroid"
+parent = "Sun"
+mass = "2.2e14 kg"
+radius = "5.5 km"
+color = [0.8, 0.9, 1.0]
+comet = true
+orbit = { a = "17.83 AU", e = 0.967, i = 162.3, raan = 58.42, argp = 111.33, M = 66.4 }
+
+[[belt]]
+name = "Main belt"
+parent = "Sun"
+inner = "2.1 AU"
+outer = "3.3 AU"
+count = 12000
+max_e = 0.15
+spread = 6
