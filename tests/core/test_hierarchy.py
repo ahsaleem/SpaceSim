@@ -186,3 +186,16 @@ def test_tight_binaries(sun_earth_moon_iss):
     big = w3.add(Body("Pluto", "planet", 1.3e22, 1.2e6), [0, 0, 0], [0, 0, 0])
     w3.add(Body("Charon", "moon", 1.6e21, 6e5, parent_id=big), [1.9e7, 0, 0], [0, 200.0, 0])
     assert tight_binaries(w3) == [(big, big + 1)]
+
+
+def test_circumbinary_pair_names_primary_and_companion(sun_earth_moon_iss):
+    from spacesim.core.hierarchy import circumbinary_pair
+
+    w, a, b, p, _d = _binary_world(planet_r=6 * 0.2 * 1.495978707e11)
+    assert circumbinary_pair(w, p) == (a, b)
+    assert circumbinary_pair(w, b) is None  # a member of the pair orbits its partner
+    w2, *_ = _binary_world(planet_r=2 * 0.2 * 1.495978707e11)  # inside 3x the separation
+    assert circumbinary_pair(w2, w2.find("P").id) is None
+    sem = sun_earth_moon_iss
+    assert circumbinary_pair(sem, sem.find("Earth").id) is None
+    assert circumbinary_pair(sem, sem.find("Sun").id) is None

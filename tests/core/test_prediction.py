@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from spacesim.core import prediction
+from spacesim.core.belts import Belt
 from spacesim.core.bodies import Body
 from spacesim.core.kepler import OrbitalElements, elements_to_state
 from spacesim.core.prediction import (
@@ -163,6 +164,14 @@ def test_predictor_copy_excludes_other_test_particles():
     names = [b.name for b in p.sim.world.bodies]
     assert names == ["Earth", "Craft", "Moon"]
     assert len(w) == 53
+
+
+def test_predictor_copy_drops_belts():
+    w, earth, craft = earth_and_craft()
+    w.add_belt(Belt("Ring", earth, 2e7, 3e7, 100))
+    p = Predictor(Simulation(w), craft)
+    assert p.sim.world.belts == []
+    assert len(w.belts) == 1  # the live world keeps its belt
 
 
 def test_advance_respects_wall_budget(fake_clock):

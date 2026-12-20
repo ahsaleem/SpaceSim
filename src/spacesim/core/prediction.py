@@ -106,9 +106,9 @@ class Predictor:
         live = sim.world
         if _row(live, craft_id) is None:
             raise ValueError(f"no body with id {craft_id}")
-        # Test particles do not pull on the craft: dropping them keeps each step cheap.
+        # Test particles and belts do not pull on the craft: dropping them keeps each step cheap.
         drop = [b.id for b in live.bodies if not b.is_massive and b.id != craft_id]
-        world = live.copy(drop=drop)
+        world = live.copy(drop=drop, drop_belts=True)
         craft = world.get(craft_id)
         for m in extra:
             schedule(craft, m)

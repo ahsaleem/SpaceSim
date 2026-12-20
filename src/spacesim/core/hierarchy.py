@@ -125,6 +125,18 @@ def _companion_row(world: World, i: int, j: int) -> int | None:
     return None
 
 
+def circumbinary_pair(world: World, body_id: int) -> tuple[int, int] | None:
+    """(primary_id, companion_id) when the body orbits a tight binary's barycentre, else None.
+
+    The same rule orbit_reference uses to pick a barycentric centre.
+    """
+    primary_id = find_primary(world, body_id)
+    if primary_id is None:
+        return None
+    q = _companion_row(world, world.index_of(body_id), world.index_of(primary_id))
+    return None if q is None else (primary_id, world.bodies[q].id)
+
+
 def orbit_reference(
     world: World, body_id: int, circumbinary: bool = True
 ) -> tuple[np.ndarray, np.ndarray, float, int] | None:

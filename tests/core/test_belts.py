@@ -20,6 +20,8 @@ from spacesim.core.simulation import Simulation, drain_notices
 from spacesim.core.units import AU, M_SUN
 from spacesim.core.world import World
 
+FLOAT32_REL = 1e-6  # position tolerance, relative to the orbit size, for the float32 Kepler solve
+
 
 def sun_world() -> tuple[World, int]:
     w = World()
@@ -73,8 +75,9 @@ def test_positions_on_kepler_orbits():
     assert pos.shape == (300, 3)
     el = belt_elements(belt)
     r = np.linalg.norm(pos, axis=1)
-    assert (r >= el["a"] * (1 - el["e"]) * (1 - 1e-12)).all()
-    assert (r <= el["a"] * (1 + el["e"]) * (1 + 1e-12)).all()
+    # the Newton solve runs in float32: ~1e-8 relative, kilometres at AU scale, far below a pixel
+    assert (r >= el["a"] * (1 - el["e"]) * (1 - FLOAT32_REL)).all()
+    assert (r <= el["a"] * (1 + el["e"]) * (1 + FLOAT32_REL)).all()
     k = 17
     n = math.sqrt(belt.mu / el["a"][k] ** 3)
     nu = mean_to_true((el["M0"][k] + n * w.time) % (2 * math.pi), el["e"][k])
@@ -84,7 +87,7 @@ def test_positions_on_kepler_orbits():
     )
     ct, st = math.cos(0.3), math.sin(0.3)  # elements are in the mean plane, tilted about x
     ref = np.array([[1, 0, 0], [0, ct, -st], [0, st, ct]]) @ ref[:3]
-    assert np.linalg.norm(pos[k] - ref) < 1.0
+    assert np.linalg.norm(pos[k] - ref) < FLOAT32_REL * np.linalg.norm(ref)
 
 
 def test_mean_plane_normal_follows_tilt():
@@ -110,7 +113,7 @@ def test_pair_parent_uses_barycentre_and_summed_mu():
     assert belt.mu == pytest.approx(mu)
     el = belt_elements(belt)
     r = np.linalg.norm(belt_positions(w, belt), axis=1)
-    assert (r <= el["a"] * (1 + el["e"]) * (1 + 1e-12)).all()
+    assert (r <= el["a"] * (1 + el["e"]) * (1 + FLOAT32_REL)).all()
 
 
 def test_positions_follow_moving_parent():
@@ -226,6 +229,42 @@ def test_copy_carries_belts_and_drop_belts():
     assert w.copy(drop=[sun]).belts == []
 
 
+def test_belt_positions_20k_shape_and_rocks_generated_once(monkeypatch):
+    w, _ = sun_world()
+    belt = make(count=MAX_BELT_COUNT)
+    w.add_belt(belt)
+    w.time = 1e7
+    assert belt_positions(w, belt).shape == (MAX_BELT_COUNT, 3)
+
+    def no_rng(*_args, **_kwargs):
+        raise AssertionError("rocks regenerated")
+
+    monkeypatch.setattr(np.random, "default_rng", no_rng)
+    w.time += 3600.0  # a new time recomputes positions but reuses the rocks
+    assert belt_positions(w, belt).shape == (MAX_BELT_COUNT, 3)
+
+
+def test_belt_positions_reused_while_nothing_changes():
+    w, sun = sun_world()
+    belt = make()
+    w.add_belt(belt)
+    first = belt_positions(w, belt)
+    assert belt_positions(w, belt) is first  # paused: same time, same parent, nothing recomputed
+    assert not first.flags.writeable  # the shared result cannot be scribbled on
+    w.time += 1.0
+    moved = belt_positions(w, belt)
+    assert moved is not first
+    w.pos[0] += [1e9, 0, 0]
+    assert belt_positions(w, belt) is not moved  # the parent moved
+    w.set_mass(sun, 2 * M_SUN)
+    sync_belt_mu(w)
+    again = belt_positions(w, belt)
+    assert belt_positions(w, belt) is again
+    clone = belt.clone()
+    assert clone._positions is None  # a clone never sees its original's last result
+
+
+@pytest.mark.perf
 def test_belt_positions_20k_under_10ms():
     w, _ = sun_world()
     belt = make(count=MAX_BELT_COUNT)
@@ -233,9 +272,10 @@ def test_belt_positions_20k_under_10ms():
     w.time = 1e7
     belt_positions(w, belt)  # warm the element cache
     best = math.inf
-    for _ in range(5):
+    for _ in range(15):
+        w.time += 1.0  # a moving clock, so each call does the full solve
         t0 = time.perf_counter()
         belt_positions(w, belt)
         best = min(best, time.perf_counter() - t0)
-    print(f"belt_positions 20k rocks: {best * 1e3:.2f} ms (best of 5)")
+    print(f"belt_positions 20k rocks: {best * 1e3:.2f} ms (best of 15)")
     assert best < 0.010

@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
 
-from spacesim.core.bodies import Body, schwarzschild_radius
+from spacesim.core.bodies import Body, Rings, schwarzschild_radius
 from spacesim.core.collisions import resolve_collisions
+from spacesim.core.scenario import Scenario, dumps_scenario, loads_scenario
+from spacesim.core.simulation import Simulation
 from spacesim.core.units import M_EARTH, M_SUN
 from spacesim.core.world import World
 
@@ -26,6 +28,22 @@ def test_massive_merge_conserves_momentum():
     assert len(w) == 1 and w.get(a).mass == pytest.approx(4.0e24)
     np.testing.assert_allclose(w.vel[0] * w.mu[0], p0, rtol=1e-12)
     assert w.get(a).radius == pytest.approx((2e18) ** (1 / 3))
+
+
+@pytest.mark.parametrize("outer", [2e6, 1.2e6])
+def test_merge_keeps_rings_outside_the_grown_absorber(outer):
+    w = World()
+    a = w.add(Body("A", "planet", 3.0e24, 1e6, rings=Rings(1.1e6, outer)), [0, 0, 0], [0, 0, 0])
+    w.add(Body("B", "planet", 1.0e24, 1e6), [1.5e6, 0, 0], [0, 0, 0])
+    resolve_collisions(w)
+    body = w.get(a)
+    assert body.radius == pytest.approx((2e18) ** (1 / 3))  # grew past the old inner edge
+    if outer > body.radius:
+        assert body.rings.inner == body.radius and body.rings.outer == outer
+    else:
+        assert body.rings is None  # swallowed whole
+    text = dumps_scenario(Scenario("merged", "", Simulation(w)))
+    loads_scenario(text)  # still a valid save
 
 
 def test_black_hole_grows():

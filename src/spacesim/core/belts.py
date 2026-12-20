@@ -41,6 +41,8 @@ class Belt:
     _epoch_time: float = field(default=0.0, init=False, repr=False, compare=False)
     _m_epoch: np.ndarray | None = field(default=None, init=False, repr=False, compare=False)
     _cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    # (key, positions) of the last belt_positions call; per belt, never shared by clone()
+    _positions: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         def bad(field_name: str, why: str) -> ValueError:
@@ -132,6 +134,13 @@ def _semi_minor(belt: Belt) -> np.ndarray:
     return cached
 
 
+def _e32(belt: Belt) -> np.ndarray:
+    cached = belt._cache.get("e32")
+    if cached is None:
+        cached = belt._cache["e32"] = belt_elements(belt)["e"].astype(np.float32)
+    return cached
+
+
 def parent_state(world: "World", belt: Belt) -> tuple[np.ndarray, float]:
     """Current position and mu of the belt's parent (the barycentre and summed mu for a pair)."""
     ids = belt.parent_ids
@@ -151,12 +160,22 @@ def _mean_anomaly(belt: Belt, time: float) -> np.ndarray:
 
 
 def belt_positions(world: "World", belt: Belt) -> np.ndarray:
-    """(count, 3) world positions of the rocks at world.time."""
+    """(count, 3) world positions of the rocks at world.time (read-only; reused while unchanged).
+
+    The last result is kept on the belt and returned again while world time, the parent's centre
+    and the belt's epoch are the same, so a paused view costs nothing. The mean anomaly is formed
+    in float64; the Newton solve runs in float32 (a few km at AU scale, far below a pixel).
+    """
     centre, _ = parent_state(world, belt)
+    key = (world.time, centre.tobytes(), belt.mu, belt._epoch_time)
+    last = belt._positions
+    if last is not None and last[0] == key:
+        return last[1]
     el = belt_elements(belt)
     p, q, _ = _basis(belt)
-    e, a, b = el["e"], el["a"], _semi_minor(belt)
-    m = _mean_anomaly(belt, world.time)
+    a, b = el["a"], _semi_minor(belt)
+    e = _e32(belt)
+    m = _mean_anomaly(belt, world.time).astype(np.float32)
     ecc = e * np.sin(m)
     ecc += m
     sin_e = np.empty_like(m)
@@ -170,7 +189,7 @@ def belt_positions(world: "World", belt: Belt) -> np.ndarray:
         np.subtract(ecc, work, out=work)
         work -= m  # f(E) = E - e sin E - M
         np.multiply(e, cos_e, out=deriv)
-        np.subtract(1.0, deriv, out=deriv)  # f'(E) = 1 - e cos E
+        np.subtract(np.float32(1.0), deriv, out=deriv)  # f'(E) = 1 - e cos E
         work /= deriv  # the Newton step dE
         ecc -= work
     # sin/cos of the last iterate, advanced by its final step d = work (tiny by now, so the
@@ -180,11 +199,15 @@ def belt_positions(world: "World", belt: Belt) -> np.ndarray:
     sin_e -= deriv  # sin(E - d) = sin E - d cos E
     cos_e += work  # cos(E - d) = cos E + d sin E
     cos_e -= e
-    cos_e *= a  # x = a (cos E - e)
-    sin_e *= b  # y = b sin E
-    out = cos_e[:, None] * p
-    out += sin_e[:, None] * q
+    x = cos_e.astype(np.float64)
+    x *= a  # x = a (cos E - e)
+    y = sin_e.astype(np.float64)
+    y *= b  # y = b sin E
+    out = x[:, None] * p
+    out += y[:, None] * q
     out += centre
+    out.flags.writeable = False
+    belt._positions = (key, out)
     return out
 
 

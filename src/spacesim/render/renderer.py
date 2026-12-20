@@ -16,7 +16,7 @@ from spacesim.core.kepler import OrbitalElements, conic_points, state_to_element
 from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
 from spacesim.render import comet as comet_geo
-from spacesim.render.belt_lod import belt_projected_diameter, rock_alpha
+from spacesim.render.belt_lod import ROCKS_NONE_PX, belt_projected_diameter, rock_alpha
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import annulus, display_radius, to_render_space, uv_sphere
 from spacesim.render.lighting import MAX_LIGHTS, LightMode, select_lights
@@ -41,7 +41,7 @@ BAND_ALPHA = 0.35
 BAND_SEGMENTS = 128
 BAND_RINGS = 8
 RING_SEGMENTS = 128
-ROCK_PX_FULL = 1200.0  # projected belt size at which rocks reach 3 px (1 px at the LOD's 200)
+ROCK_PX_FULL = 1200.0  # projected belt size at which rocks reach 3 px (1 px at ROCKS_NONE_PX)
 BELT_INITIAL_ROCKS = 20_000
 COMA_MIN_PX = 8.0  # coma glow half-extent, pixels, at the least
 COMA_SCALE = 3.0
@@ -77,10 +77,28 @@ def model_matrix(centre: np.ndarray, angle: float, radius: float) -> np.ndarray:
 
 @dataclass
 class Ghost:
-    """A draft orbit drawn dashed around its parent while the user edits it."""
+    """A draft orbit drawn dashed around its parent while the user edits it.
+
+    With partner_id it is drawn around the barycentre of the parent and the partner (a body that
+    orbits both stars of a binary).
+    """
 
     parent_id: int
     elements: OrbitalElements
+    partner_id: int | None = None
+
+
+def ghost_centre(world: World, ghost: Ghost) -> np.ndarray | None:
+    """World position the ghost orbit is drawn around, or None once a body it needs is gone."""
+    ids = (ghost.parent_id,) if ghost.partner_id is None else (ghost.parent_id, ghost.partner_id)
+    try:
+        rows = [world.index_of(i) for i in ids]
+    except KeyError:
+        return None
+    if len(rows) == 1:
+        return world.pos[rows[0]].copy()
+    masses = np.array([world.bodies[r].mass for r in rows])
+    return (world.pos[rows] * masses[:, None]).sum(axis=0) / masses.sum()
 
 
 def dash(points: np.ndarray, closed: bool) -> np.ndarray:
@@ -377,11 +395,9 @@ class Renderer:
                     rgba[:, 3] = np.linspace(0.0, TRAIL_MAX_ALPHA, len(pts))
                     add(moderngl.LINE_STRIP, pts, rgba)
         if ghost is not None:
-            try:
-                centre = world.pos[world.index_of(ghost.parent_id)] - origin
-            except KeyError:
-                centre = None  # the parent is gone: nothing to draw around
+            centre = ghost_centre(world, ghost)  # None: the parent is gone, nothing to draw around
             if centre is not None:
+                centre = centre - origin
                 pts = conic_points(ghost.elements, GHOST_POINTS)
                 if pts.any():
                     pairs = dash(pts + centre, closed=not ghost.elements.is_open)
@@ -500,7 +516,7 @@ class Renderer:
             for (belt, _centre, alpha, px), (first, count) in zip(drawn, spans, strict=True):
                 if not count:
                     continue
-                t = min(1.0, max(0.0, (px - 200.0) / (ROCK_PX_FULL - 200.0)))
+                t = min(1.0, max(0.0, (px - ROCKS_NONE_PX) / (ROCK_PX_FULL - ROCKS_NONE_PX)))
                 self._set(prog, "u_size", 1.0 + 2.0 * t)
                 self._set(prog, "u_near_ref", float(belt.outer))
                 self._set(prog, "u_color", tuple(float(c) for c in belt.color))

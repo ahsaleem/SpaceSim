@@ -15,3 +15,19 @@ def test_dash_open_has_no_wraparound_segment():
     pairs = dash(pts, closed=False)
     assert len(pairs) == 6  # 5 segments -> segments 0, 2, 4
     assert np.array_equal(pairs[-1], pts[5])
+
+
+def test_ghost_centre_is_parent_or_pair_barycentre():
+    from spacesim.core.bodies import Body
+    from spacesim.core.kepler import OrbitalElements
+    from spacesim.core.world import World
+    from spacesim.render.renderer import Ghost, ghost_centre
+
+    w = World()
+    a = w.add(Body("A", "star", 3e30, 7e8), [0, 0, 0], [0, 0, 0])
+    b = w.add(Body("B", "star", 1e30, 7e8), [4e10, 0, 0], [0, 0, 0])
+    el = OrbitalElements.from_a(1e12, 0.0)
+    assert np.allclose(ghost_centre(w, Ghost(a, el)), [0, 0, 0])
+    assert np.allclose(ghost_centre(w, Ghost(a, el, b)), [1e10, 0, 0])
+    w.remove(b)
+    assert ghost_centre(w, Ghost(a, el, b)) is None  # the partner is gone: nothing to draw

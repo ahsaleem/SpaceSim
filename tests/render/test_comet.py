@@ -54,7 +54,8 @@ def test_tail_zero_beyond_5_au():
     assert tail_length(4.9 * AU) > 0.0
     assert tail_length(AU) == pytest.approx(0.3 * AU)
     assert tail_length(0.1 * AU) == pytest.approx(0.3 * 0.1 * AU)
-    assert tail_length(2 * AU) == pytest.approx(0.3 * 2 * AU / 4 if 0.6 * AU < 1e11 else 1e11 / 4)
+    assert tail_length(2 * AU) == pytest.approx(0.6 * AU / 4)  # 0.6 AU is under the 1e11 m cap
+    assert tail_length(4 * AU) == pytest.approx(1e11 / 16)  # 1.2 AU would pass it: capped
 
 
 def test_degenerate_inputs_are_finite():
