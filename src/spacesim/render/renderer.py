@@ -15,6 +15,7 @@ from spacesim.core.hierarchy import orbit_reference
 from spacesim.core.kepler import OrbitalElements, conic_points, state_to_elements
 from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
+from spacesim.render import comet as comet_geo
 from spacesim.render.belt_lod import belt_projected_diameter, rock_alpha
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.geometry import annulus, display_radius, to_render_space, uv_sphere
@@ -42,6 +43,9 @@ BAND_RINGS = 8
 RING_SEGMENTS = 128
 ROCK_PX_FULL = 1200.0  # projected belt size at which rocks reach 3 px (1 px at the LOD's 200)
 BELT_INITIAL_ROCKS = 20_000
+COMA_MIN_PX = 8.0  # coma glow half-extent, pixels, at the least
+COMA_SCALE = 3.0
+TAIL_WIDTH = 0.03  # ion half-width at the head, as a fraction of the tail length
 PHASE_COLORS = (  # predicted path, by how many burns came before a segment
     (0.75, 0.75, 0.75, 0.8),
     (1.0, 0.6, 0.15, 0.9),
@@ -96,6 +100,7 @@ class RenderOptions:
     show_orbits: bool = True
     show_belts: bool = True
     show_rings: bool = True
+    show_tails: bool = True
     show_trails: bool = True
     min_px: float = 4.0
     exaggerate: bool = True  # if False, min_px is treated as 0
@@ -294,6 +299,10 @@ class Renderer:
             elif body.kind is BodyKind.BLACK_HOLE:
                 mode = _MODE_BLACK_HOLE
                 glows.append((centre, r * BLACK_HOLE_RING_SCALE, _GLOW_RING, BLACK_HOLE_RING_COLOR))
+            elif body.comet:
+                px_to_m = 2.0 * float(dist[i]) * math.tan(camera.fov_y / 2.0) / h
+                coma = max(r * COMA_SCALE, COMA_MIN_PX * px_to_m)
+                glows.append((centre, coma, _GLOW_STAR, comet_geo.DUST_COLOR))
             self._set(prog, "u_mode", mode)
 
             day = None if mode == _MODE_BLACK_HOLE else self.textures.get(body.texture)
@@ -317,6 +326,8 @@ class Renderer:
         self._draw_lines(
             world, origin, view, proj, options, selected_id, trails, ghost, prediction
         )
+        if options.show_tails:
+            self._draw_tails(world, origin, eye, view, proj, forward, radii)
         if glows:
             self._draw_glows(glows, view, proj)
 
@@ -554,6 +565,57 @@ class Renderer:
             self._set(prog, "u_color", rings.color)
             self._set(prog, "u_opacity", float(rings.opacity))
             self._ring_vao.render(moderngl.TRIANGLES)
+
+    def _draw_tails(self, world, origin, eye, view, proj, forward, radii) -> None:
+        """Additive ion (blue) and dust (yellow) ribbons, fading to nothing at the tip.
+
+        Built in float64 relative to the floating origin, like the orbit lines, and drawn with the
+        line program: depth-tested, no depth write.
+        """
+        data: list[np.ndarray] = []
+        for i, body in enumerate(world.bodies):
+            if not body.comet or radii[i] <= 0.0:
+                continue
+            axis = comet_geo.anti_star_direction(world, body.id)
+            r_star = comet_geo.dominant_star_distance(world, body.id)
+            if axis is None or r_star is None:
+                continue
+            length = comet_geo.tail_length(r_star)
+            if length <= 0.0:
+                continue
+            pos = world.pos[i] - origin
+            if (pos - eye) @ forward < -length:  # the whole tail is behind the camera
+                continue
+            ion, dust = comet_geo.tail_ribbons(
+                pos, world.vel[i], axis, length, eye, TAIL_WIDTH * length
+            )
+            fade = comet_geo.tail_fade() * comet_geo.tail_brightness(r_star)
+            for strip, color in ((ion, comet_geo.ION_COLOR), (dust, comet_geo.DUST_COLOR)):
+                v = np.empty((len(strip), 7), dtype=np.float32)
+                v[:, :3] = strip
+                v[:, 3:6] = np.asarray(color, dtype=np.float32) * fade[:, None]  # premultiplied
+                v[:, 6] = 1.0
+                data.append(v)
+        if not data:
+            return
+        total = sum(len(v) for v in data)
+        if total > self._line_capacity:
+            self._grow_lines(max(total, 2 * self._line_capacity))
+        self._line_vbo.orphan()
+        self._line_vbo.write(np.concatenate(data).tobytes())
+
+        ctx = self.ctx
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.ADDITIVE_BLENDING
+        self._fbo.depth_mask = False
+        prog = self._line_prog
+        prog["u_view"].write(to_gl(view))
+        prog["u_proj"].write(to_gl(proj))
+        for k in range(len(data)):
+            self._line_vao.render(
+                moderngl.TRIANGLE_STRIP, vertices=2 * comet_geo.SEGMENTS, first=k * 2 * comet_geo.SEGMENTS
+            )
 
     def _draw_glows(self, glows, view: np.ndarray, proj: np.ndarray) -> None:
         ctx = self.ctx
