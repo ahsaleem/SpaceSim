@@ -347,28 +347,59 @@ def draw_remove_dialog(state: AppState) -> None:
     imgui.end_popup()
 
 
-_belt_edit: dict = {"key": None, "text": None, "error": ""}
+_belt_edit: dict = {"texts": {}, "key": None, "error": ""}  # texts: typed text per field key
+
+
+def _edit_text(key: tuple, shown: str) -> str:
+    """The text to show for a field: what is being typed in it, else its current value."""
+    texts = _belt_edit["texts"]
+    for other in [k for k in texts if k[:2] != key[:2]]:
+        del texts[other]  # another belt or body: drop stale edits
+    if _belt_edit["key"] is not None and _belt_edit["key"][:2] != key[:2]:
+        _belt_edit.update(key=None, error="")
+    return texts.get(key, shown)
+
+
+def _edit_record(key: tuple, text: str) -> None:
+    _belt_edit["texts"][key] = text
+
+
+def _edit_finish(key: tuple, text: str, commit) -> None:
+    """Commit `text` (the widget's own text) for this field only; other fields' edits stay."""
+    _belt_edit["texts"].pop(key, None)
+    try:
+        commit(text)
+        _belt_edit.update(key=key, error="")
+    except ValueError as err:
+        _belt_edit.update(key=key, error=str(err))
 
 
 def _typed_field(key: tuple, label: str, shown: str, tip: str, commit) -> None:
     """A text field committed on Enter or focus loss by commit(text); a ValueError shows inline."""
-    if _belt_edit["key"] is not None and _belt_edit["key"][:2] != key[:2]:
-        _belt_edit.update(key=None, text=None, error="")  # another belt or body: drop the stale edit
-    editing = _belt_edit["key"] == key and _belt_edit["text"] is not None
     imgui.set_next_item_width(140)
-    entered, text = imgui.input_text(label, _belt_edit["text"] if editing else shown,
+    entered, text = imgui.input_text(label, _edit_text(key, shown),
                                      imgui.InputTextFlags_.enter_returns_true)
     if imgui.is_item_active():
-        _belt_edit.update(key=key, text=text)
+        _edit_record(key, text)
     if entered or imgui.is_item_deactivated_after_edit():
-        try:
-            commit(text)
-            _belt_edit.update(key=key, error="")
-        except ValueError as err:
-            _belt_edit.update(key=key, error=str(err))
-        _belt_edit["text"] = None
+        _edit_finish(key, text, commit)
     if imgui.is_item_hovered():
         imgui.set_tooltip(tip)
+
+
+_colour_drag: dict = {"key": None, "rgb": None}
+
+
+def _colour_field(key: tuple, label: str, current, commit) -> None:
+    """A colour picker that keeps the dragged colour locally and commits once on release."""
+    live = _colour_drag["rgb"] if _colour_drag["key"] == key else list(current)
+    changed, rgb = imgui.color_edit3(label, live)
+    if changed:
+        _colour_drag.update(key=key, rgb=list(rgb))
+    if imgui.is_item_deactivated_after_edit() and _colour_drag["key"] == key:
+        picked = _colour_drag["rgb"]
+        _colour_drag.update(key=None, rgb=None)
+        commit((picked[0], picked[1], picked[2]))
 
 
 def _field_error(key_prefix: tuple) -> None:
@@ -408,9 +439,8 @@ def belt_section(state: AppState, belt: Belt) -> None:
     _belt_number(state, belt, "spread", "Spread (deg)", f"{math.degrees(belt.spread):.4g}",
                  "1-sigma inclination scatter, 0 to 90", _parse_angle)
     _field_error(("belt", belt.id))
-    changed, rgb = imgui.color_edit3("Colour", list(belt.color))
-    if changed:
-        commands.edit_belt(state, belt.id, color=(rgb[0], rgb[1], rgb[2]))
+    _colour_field(("belt", belt.id, "color"), "Colour", belt.color,
+                  lambda rgb: commands.edit_belt(state, belt.id, color=rgb))
     imgui.separator()
     if imgui.button("Remove belt"):
         commands.remove_belt(state, belt.id)
@@ -443,9 +473,8 @@ def _rings_section(state: AppState, body: Body) -> None:
                                           imgui.SliderFlags_.always_clamp)
     if changed:
         commands.set_rings(state, body.id, Rings(rings.inner, rings.outer, rings.color, opacity))
-    changed, rgb = imgui.color_edit3("Ring colour", list(rings.color))
-    if changed:
-        commands.set_rings(state, body.id, Rings(rings.inner, rings.outer, (rgb[0], rgb[1], rgb[2]), rings.opacity))
+    _colour_field(("rings", body.id, "color"), "Ring colour", rings.color,
+                  lambda rgb: commands.set_rings(state, body.id, Rings(rings.inner, rings.outer, rgb, rings.opacity)))
     _field_error(("rings", body.id))
     if imgui.button("Remove rings"):
         commands.set_rings(state, body.id, None)
@@ -456,7 +485,7 @@ def _try_set_rings(state: AppState, body: Body, rings: Rings) -> None:
         commands.set_rings(state, body.id, rings)
         _belt_edit.update(key=None, error="")
     except ValueError as err:
-        _belt_edit.update(key=("rings", body.id, "add"), text=None, error=str(err))
+        _belt_edit.update(key=("rings", body.id, "add"), error=str(err))
 
 
 def _comet_section(state: AppState, body: Body) -> None:

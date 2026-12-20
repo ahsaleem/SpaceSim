@@ -211,3 +211,23 @@ def test_render_toggles_persist(tmp_path):
     save_options(RenderOptions(show_belts=False, show_rings=False, show_tails=False), path)
     got = load_options(path)
     assert not got.show_belts and not got.show_rings and not got.show_tails
+
+
+def test_typed_edits_are_kept_per_field_when_moving_between_fields(state):
+    from spacesim.app import panels
+
+    bid = add(state)
+    committed = []
+    ka, kb = ("belt", bid, "inner"), ("belt", bid, "outer")
+    panels._belt_edit.update(texts={}, key=None, error="")
+    # frame 1: A is active and typed; frame 2: B becomes active and typed while A is deactivated
+    panels._edit_record(ka, "1.5e8 m")
+    assert panels._edit_text(ka, "x") == "1.5e8 m"
+    panels._edit_record(kb, "2.5e8 m")
+    panels._edit_finish(ka, "1.5e8 m", committed.append)
+    assert committed == ["1.5e8 m"]
+    assert panels._edit_text(kb, "shown") == "2.5e8 m"  # B's tracked text survived A's commit
+    panels._edit_finish(kb, "2.5e8 m", committed.append)
+    assert committed == ["1.5e8 m", "2.5e8 m"] and panels._edit_text(kb, "shown") == "shown"
+    panels._edit_record(ka, "stale")
+    assert panels._edit_text(("belt", bid + 1, "inner"), "s") == "s" and not panels._belt_edit["texts"]
