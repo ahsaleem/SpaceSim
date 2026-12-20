@@ -7,7 +7,7 @@ import math
 import numpy as np
 from imgui_bundle import hello_imgui, imgui
 
-from spacesim.app import add_body_dialog, commands, dialogs, session, tle_dialog
+from spacesim.app import add_body_dialog, belt_dialog, commands, dialogs, session, tle_dialog
 from spacesim.app.add_body import parse_day_length, parse_physics_value
 from spacesim.app.engine_panel import engine_section
 from spacesim.app.format import (
@@ -18,7 +18,7 @@ from spacesim.app.format import (
     sim_clock,
     warp_label,
 )
-from spacesim.app.hierarchy_view import Node, chunk_children, remove_message, tree
+from spacesim.app.hierarchy_view import Node, belts_by_anchor, chunk_children, remove_message, tree
 from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.settings import (
     AMBIENT_RANGE,
@@ -29,7 +29,8 @@ from spacesim.app.settings import (
 )
 from spacesim.app.state import AppState, Pending
 from spacesim.app.widgets import ERROR_COLOR, orbit_editor, texture_picker
-from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind
+from spacesim.core.belts import MAX_BELT_COUNT, MAX_BELT_E, Belt
+from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind, Rings
 from spacesim.core.hierarchy import orbit_reference, osculating_elements
 from spacesim.core.units import parse_quantity
 from spacesim.core.world import World
@@ -69,14 +70,31 @@ def _body_actions(state: AppState, body_id: int) -> None:
         request_remove(body_id)
 
 
-def _tree_node(state: AppState, world: World, node: Node) -> None:
+def belt_label(belt: Belt) -> str:
+    return f"{belt.name} (belt, {belt.count} rocks)"
+
+
+def _tree_belts(state: AppState, belts: list[Belt]) -> None:
+    for belt in belts:
+        flags = imgui.TreeNodeFlags_.leaf | imgui.TreeNodeFlags_.span_avail_width
+        if belt.id == state.selected_belt:
+            flags |= imgui.TreeNodeFlags_.selected
+        imgui.push_id(f"belt{belt.id}")
+        if imgui.tree_node_ex(belt_label(belt), flags):
+            imgui.tree_pop()
+        if imgui.is_item_clicked():
+            commands.select_belt(state, belt.id)
+        imgui.pop_id()
+
+
+def _tree_node(state: AppState, world: World, node: Node, belts: dict[int, list[Belt]]) -> None:
     body = world.get(node.body_id)
     flags = (
         imgui.TreeNodeFlags_.open_on_arrow
         | imgui.TreeNodeFlags_.default_open
         | imgui.TreeNodeFlags_.span_avail_width
     )
-    if not node.children:
+    if not node.children and not belts.get(node.body_id):
         flags |= imgui.TreeNodeFlags_.leaf
     if node.body_id == state.selected_id:
         flags |= imgui.TreeNodeFlags_.selected
@@ -95,14 +113,15 @@ def _tree_node(state: AppState, world: World, node: Node) -> None:
         for group, kids in chunk_children(node.children):
             if not group:
                 for kid in kids:
-                    _tree_node(state, world, kid)
+                    _tree_node(state, world, kid, belts)
             else:
                 imgui.push_id(kids[0].body_id)
                 if imgui.tree_node(group):
                     for kid in kids:
-                        _tree_node(state, world, kid)
+                        _tree_node(state, world, kid, belts)
                     imgui.tree_pop()
                 imgui.pop_id()
+        _tree_belts(state, belts.get(node.body_id, []))
         imgui.tree_pop()
     imgui.pop_id()
 
@@ -110,8 +129,9 @@ def _tree_node(state: AppState, world: World, node: Node) -> None:
 def bodies_panel(state: AppState) -> None:
     world = state.scenario.simulation.world
     imgui.text_disabled(state.scenario.name)
+    belts = belts_by_anchor(world)
     for root in tree(world):
-        _tree_node(state, world, root)
+        _tree_node(state, world, root, belts)
 
 
 def _row(label: str, value: str) -> None:
@@ -327,8 +347,135 @@ def draw_remove_dialog(state: AppState) -> None:
     imgui.end_popup()
 
 
+_belt_edit: dict = {"key": None, "text": None, "error": ""}
+
+
+def _typed_field(key: tuple, label: str, shown: str, tip: str, commit) -> None:
+    """A text field committed on Enter or focus loss by commit(text); a ValueError shows inline."""
+    if _belt_edit["key"] is not None and _belt_edit["key"][:2] != key[:2]:
+        _belt_edit.update(key=None, text=None, error="")  # another belt or body: drop the stale edit
+    editing = _belt_edit["key"] == key and _belt_edit["text"] is not None
+    imgui.set_next_item_width(140)
+    entered, text = imgui.input_text(label, _belt_edit["text"] if editing else shown,
+                                     imgui.InputTextFlags_.enter_returns_true)
+    if imgui.is_item_active():
+        _belt_edit.update(key=key, text=text)
+    if entered or imgui.is_item_deactivated_after_edit():
+        try:
+            commit(text)
+            _belt_edit.update(key=key, error="")
+        except ValueError as err:
+            _belt_edit.update(key=key, error=str(err))
+        _belt_edit["text"] = None
+    if imgui.is_item_hovered():
+        imgui.set_tooltip(tip)
+
+
+def _field_error(key_prefix: tuple) -> None:
+    if _belt_edit["key"] is not None and _belt_edit["key"][:2] == key_prefix and _belt_edit["error"]:
+        imgui.text_colored(ERROR_COLOR, _belt_edit["error"])
+
+
+def _belt_number(state: AppState, belt: Belt, field: str, label: str, shown: str, tip: str, parse) -> None:
+    _typed_field(
+        ("belt", belt.id, field), label, shown, tip,
+        lambda text: commands.edit_belt(state, belt.id, **{field: parse(text)}),
+    )
+
+
+def _parse_angle(text: str) -> float:
+    return parse_quantity(text, "deg")
+
+
+def belt_section(state: AppState, belt: Belt) -> None:
+    world = state.scenario.simulation.world
+    imgui.text(belt.name)
+    parents = " + ".join(world.get(i).name for i in belt.parent_ids if i in {b.id for b in world.bodies})
+    _row("Parent", parents or "none")
+    _typed_field(
+        ("belt", belt.id, "name"), "Name", belt.name, "Shown in the Bodies menu and the log",
+        lambda text: commands.edit_belt(state, belt.id, name=text),
+    )
+    _belt_number(state, belt, "inner", "Inner radius", belt_dialog.distance_text(belt.inner),
+                 "e.g. 2.2 AU or 400000 km", lambda t: parse_quantity(t, "AU"))
+    _belt_number(state, belt, "outer", "Outer radius", belt_dialog.distance_text(belt.outer),
+                 "Must be larger than the inner radius", lambda t: parse_quantity(t, "AU"))
+    _belt_number(state, belt, "count", "Rocks", str(belt.count), f"1 to {MAX_BELT_COUNT:,}",
+                 lambda t: int(t.replace(",", "")))
+    _belt_number(state, belt, "max_e", "Max eccentricity", f"{belt.max_e:.4g}", f"0 to {MAX_BELT_E}", float)
+    _belt_number(state, belt, "tilt", "Tilt (deg)", f"{math.degrees(belt.tilt):.4g}",
+                 "Tilt of the mean plane, 0 to 180", _parse_angle)
+    _belt_number(state, belt, "spread", "Spread (deg)", f"{math.degrees(belt.spread):.4g}",
+                 "1-sigma inclination scatter, 0 to 90", _parse_angle)
+    _field_error(("belt", belt.id))
+    changed, rgb = imgui.color_edit3("Colour", list(belt.color))
+    if changed:
+        commands.edit_belt(state, belt.id, color=(rgb[0], rgb[1], rgb[2]))
+    imgui.separator()
+    if imgui.button("Remove belt"):
+        commands.remove_belt(state, belt.id)
+
+
+def _rings_section(state: AppState, body: Body) -> None:
+    if body.kind is not BodyKind.PLANET:
+        return
+    if not imgui.collapsing_header("Rings", imgui.TreeNodeFlags_.default_open):
+        return
+    rings = body.rings
+    if rings is None:
+        if imgui.button("Add rings"):
+            _try_set_rings(state, body, Rings(1.5 * body.radius, 2.5 * body.radius))
+        _field_error(("rings", body.id))
+        return
+    _typed_field(
+        ("rings", body.id, "inner"), "Inner radius", belt_dialog.distance_text(rings.inner),
+        "From the planet's centre; not inside the planet",
+        lambda t: commands.set_rings(
+            state, body.id, Rings(parse_quantity(t, "km"), rings.outer, rings.color, rings.opacity)),
+    )
+    _typed_field(
+        ("rings", body.id, "outer"), "Outer radius", belt_dialog.distance_text(rings.outer),
+        "Must be larger than the inner radius",
+        lambda t: commands.set_rings(
+            state, body.id, Rings(rings.inner, parse_quantity(t, "km"), rings.color, rings.opacity)),
+    )
+    changed, opacity = imgui.slider_float("Opacity", rings.opacity, 0.0, 1.0, "%.2f",
+                                          imgui.SliderFlags_.always_clamp)
+    if changed:
+        commands.set_rings(state, body.id, Rings(rings.inner, rings.outer, rings.color, opacity))
+    changed, rgb = imgui.color_edit3("Ring colour", list(rings.color))
+    if changed:
+        commands.set_rings(state, body.id, Rings(rings.inner, rings.outer, (rgb[0], rgb[1], rgb[2]), rings.opacity))
+    _field_error(("rings", body.id))
+    if imgui.button("Remove rings"):
+        commands.set_rings(state, body.id, None)
+
+
+def _try_set_rings(state: AppState, body: Body, rings: Rings) -> None:
+    try:
+        commands.set_rings(state, body.id, rings)
+        _belt_edit.update(key=None, error="")
+    except ValueError as err:
+        _belt_edit.update(key=("rings", body.id, "add"), text=None, error=str(err))
+
+
+def _comet_section(state: AppState, body: Body) -> None:
+    if body.kind not in TEST_PARTICLE_KINDS:
+        return
+    changed, on = imgui.checkbox("Comet", body.comet)
+    if changed:
+        commands.set_comet(state, body.id, on)
+    if imgui.is_item_hovered():
+        imgui.set_tooltip("Draws an ion and dust tail pointing away from the nearest star")
+
+
 def inspector_panel(state: AppState) -> None:
     world = state.scenario.simulation.world
+    if state.selected_belt is not None:
+        belt = next((b for b in world.belts if b.id == state.selected_belt), None)
+        if belt is not None:
+            belt_section(state, belt)
+            return
     if state.selected_id is None:
         imgui.text_disabled("Click a body to inspect it.")
         return
@@ -338,6 +485,8 @@ def inspector_panel(state: AppState) -> None:
     engine_section(state, body)
     _physics_section(state, body)
     _appearance_section(state, body)
+    _rings_section(state, body)
+    _comet_section(state, body)
     imgui.separator()
     if imgui.button("Focus"):
         commands.focus(state, body.id)
@@ -459,33 +608,46 @@ def status_bar(state: AppState) -> None:
     imgui.text(state.status)
 
 
-def _menu_node(state: AppState, node: Node) -> None:
+def _menu_belts(state: AppState, belts: list[Belt]) -> None:
+    for belt in belts:
+        imgui.push_id(f"belt{belt.id}")
+        if imgui.menu_item(belt_label(belt), "", belt.id == state.selected_belt)[0]:
+            commands.select_belt(state, belt.id)
+        imgui.pop_id()
+
+
+def _menu_node(state: AppState, node: Node, belts: dict[int, list[Belt]]) -> None:
     imgui.push_id(node.body_id)  # names are not unique; ids scope each body's menu items
     if imgui.begin_menu(node.name):
         _body_actions(state, node.body_id)
-        if node.children:
+        if node.children or belts.get(node.body_id):
             imgui.separator()
             for group, kids in chunk_children(node.children):
                 if not group:
                     for kid in kids:
-                        _menu_node(state, kid)
+                        _menu_node(state, kid, belts)
                     continue
                 imgui.push_id(kids[0].body_id)  # chunk labels can repeat
                 if imgui.begin_menu(group):
                     for kid in kids:
-                        _menu_node(state, kid)
+                        _menu_node(state, kid, belts)
                     imgui.end_menu()
                 imgui.pop_id()
+        _menu_belts(state, belts.get(node.body_id, []))
         imgui.end_menu()
     imgui.pop_id()
 
 
 def _bodies_menu(state: AppState) -> None:
-    for root in tree(state.scenario.simulation.world):
-        _menu_node(state, root)
+    world = state.scenario.simulation.world
+    belts = belts_by_anchor(world)
+    for root in tree(world):
+        _menu_node(state, root, belts)
     imgui.separator()
     if imgui.menu_item("Add body...", "Ctrl+A", False)[0]:
         add_body_dialog.request_open(state)
+    if imgui.menu_item("Add belt...", "", False)[0]:
+        belt_dialog.request_open(state)
 
 
 def _simulation_menu(state: AppState) -> None:
@@ -652,6 +814,9 @@ def lighting_panel(state: AppState) -> None:
     _, opts.show_trails = imgui.checkbox("Trails", opts.show_trails)
     _, opts.show_labels = imgui.checkbox("Labels", opts.show_labels)
     _, opts.exaggerate = imgui.checkbox("Exaggerate sizes", opts.exaggerate)
+    _, opts.show_belts = imgui.checkbox("Belts", opts.show_belts)
+    _, opts.show_rings = imgui.checkbox("Rings", opts.show_rings)
+    _, opts.show_tails = imgui.checkbox("Comet tails", opts.show_tails)
     _, opts.min_px = imgui.slider_float(
         "Minimum size (px)",
         opts.min_px,

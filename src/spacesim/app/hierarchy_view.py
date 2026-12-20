@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from spacesim.core.belts import Belt
 from spacesim.core.bodies import BodyKind
 from spacesim.core.world import World
 
@@ -73,4 +74,16 @@ def focus_choices(world: World) -> list[tuple[int, str]]:
 
     for root in tree(world):
         walk(root, 0)
+    return out
+
+
+def belts_by_anchor(world: World) -> dict[int, list[Belt]]:
+    """Belts listed under the body they hang from; a pair's belts go under its heavier body."""
+    out: dict[int, list[Belt]] = {}
+    for belt in world.belts:
+        ids = [i for i in belt.parent_ids if i in {b.id for b in world.bodies}]
+        if not ids:
+            continue
+        anchor = min(ids, key=lambda i: (-world.get(i).mass, i))
+        out.setdefault(anchor, []).append(belt)
     return out

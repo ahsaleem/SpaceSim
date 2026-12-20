@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import math
+import random
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from spacesim.app.orbit_draft import OrbitDraft
 from spacesim.app.state import AppState
-from spacesim.core.bodies import MAX_DRAG, MAX_J2, TEST_PARTICLE_KINDS, Body, BodyKind
+from spacesim.core.belts import MAX_TOTAL_ROCKS, Belt
+from spacesim.core.bodies import MAX_DRAG, MAX_J2, TEST_PARTICLE_KINDS, Body, BodyKind, Rings
 from spacesim.core.collisions import CollisionEvent
 from spacesim.core.events import Event
 from spacesim.core.kepler import OrbitalElements, elements_to_state, state_to_elements
 from spacesim.core.maneuvers import BurnEvent, NodeAt, apply_burn, node_time, schedule
 from spacesim.core.propulsion import Engine, Maneuver
 from spacesim.core.scenario import ScenarioError, load_scenario, save_scenario
+from spacesim.core.simulation import drain_notices
 from spacesim.core.units import G
 from spacesim.core.world import World
 from spacesim.render.camera import project_to_screen
@@ -68,6 +72,14 @@ def select(state: AppState, body_id: int | None) -> None:
     if state.edit is not None and state.edit.body_id != body_id:
         end_edit(state)
     state.selected_id = body_id
+    state.selected_belt = None
+
+
+def select_belt(state: AppState, belt_id: int | None) -> None:
+    """Select a belt (or None); a belt and a body are never selected together."""
+    end_edit(state)
+    state.selected_id = None
+    state.selected_belt = belt_id
 
 
 def focus(state: AppState, body_id: int) -> None:
@@ -124,6 +136,7 @@ def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -
     body_id = world.add(body, world.pos[pi] + dr, world.vel[pi] + dv)
     world.invalidate()
     state.selected_id = body_id
+    state.selected_belt = None
     state.mark_dirty()
     state.status = f"Added {body.name}"
     return body_id
@@ -143,6 +156,7 @@ def add_body_free(state: AppState, body: Body, pos_rel, vel_rel) -> int:
     body_id = world.add(body, pos, vel)
     world.invalidate()
     state.selected_id = body_id
+    state.selected_belt = None
     state.mark_dirty()
     state.status = f"Added {body.name}"
     return body_id
@@ -255,6 +269,7 @@ def open_scenario(state: AppState, path: Path) -> bool:
     # an old Trails would stop recording if world time went backwards
     state.trails = Trails(state.options.trail_length)
     state.selected_id = None
+    state.selected_belt = None
     end_edit(state)  # body ids restart with the new world
     state.seen_events = 0
     state.scenario_path = path
@@ -281,6 +296,7 @@ def remove_body(state: AppState, body_id: int) -> None:
     if state.camera.target_id == body_id and body.parent_id is not None:
         focus(state, body.parent_id)
     world.remove(body_id)
+    drain_notices(state.scenario.simulation)  # belts that went with it
     state.trails.forget(body_id)
     state.mark_dirty()
     state.status = f"Removed {body.name}"
@@ -296,6 +312,8 @@ def sync_after_world_change(state: AppState) -> None:
 
     if state.selected_id is not None and state.selected_id not in live:
         state.selected_id = None
+    if state.selected_belt is not None and all(b.id != state.selected_belt for b in world.belts):
+        state.selected_belt = None
     if state.edit is not None and not state.edit.is_valid_in(world):
         end_edit(state)
 
@@ -431,4 +449,97 @@ def set_node_dv(
 def remove_node(state: AppState, body_id: int, node: Maneuver) -> None:
     body = _test_particle(state, body_id)
     del body.maneuvers[_node_index(body, node)]
+    state.mark_dirty()
+
+
+BELT_EDITABLE = ("name", "inner", "outer", "count", "max_e", "tilt", "spread", "color")
+
+
+def _unique_belt_name(world: World) -> str:
+    taken = {b.name for b in world.belts}
+    n = len(world.belts) + 1
+    while f"Belt {n}" in taken:
+        n += 1
+    return f"Belt {n}"
+
+
+def add_belt(
+    state: AppState,
+    parent: int | tuple[int, int],
+    inner: float,
+    outer: float,
+    count: int,
+    max_e: float,
+    tilt: float,
+    spread: float,
+    color: tuple[float, float, float],
+) -> int:
+    """Add a belt around a body (or a pair) and select it. Raises ValueError, nothing changed."""
+    world = _world(state)
+    belt = Belt(
+        _unique_belt_name(world), parent, inner, outer, count, max_e, tilt, spread, tuple(color),
+        seed=random.randrange(2**31),
+    )
+    belt_id = world.add_belt(belt)  # checks the parent and the total-rocks cap before changing
+    select_belt(state, belt_id)
+    state.mark_dirty()
+    state.status = f"Added {belt.name}"
+    return belt_id
+
+
+def edit_belt(state: AppState, belt_id: int, **fields) -> None:
+    """Change belt fields. Builds a new Belt from the same seed (its rock cache is never reused)."""
+    world = _world(state)
+    unknown = set(fields) - set(BELT_EDITABLE)
+    if unknown:
+        raise ValueError(f"cannot edit belt field(s): {', '.join(sorted(unknown))}")
+    row = next((k for k, b in enumerate(world.belts) if b.id == belt_id), None)
+    if row is None:
+        raise ValueError(f"no belt with id {belt_id}")
+    old = world.belts[row]
+    if "name" in fields and not str(fields["name"]).strip():
+        raise ValueError("belt name must not be empty")
+    if "color" in fields:
+        fields["color"] = tuple(fields["color"])
+    new = replace(old, **fields)  # runs Belt validation; init=False caches start empty
+    total = sum(b.count for b in world.belts if b is not old) + new.count
+    if total > MAX_TOTAL_ROCKS:
+        raise ValueError(f"belts total {total:,} rocks; the limit is {MAX_TOTAL_ROCKS:,}")
+    new.mu = old.mu
+    world.belts[row] = new
+    state.mark_dirty()
+    state.status = f"Updated {new.name}"
+
+
+def remove_belt(state: AppState, belt_id: int) -> None:
+    world = _world(state)
+    try:
+        belt = world.remove_belt(belt_id)
+    except KeyError:
+        raise ValueError(f"no belt with id {belt_id}") from None
+    if state.selected_belt == belt_id:
+        state.selected_belt = None
+    state.mark_dirty()
+    state.status = f"Removed {belt.name}"
+
+
+def set_rings(state: AppState, body_id: int, rings: Rings | None) -> None:
+    """Give a body rings (or None to remove them); rings inside the body are refused."""
+    world = _world(state)
+    body = world.get(body_id)
+    if rings is not None and rings.inner < body.radius:
+        raise ValueError(
+            f"rings inner radius {rings.inner:g} m is inside {body.name} (radius {body.radius:g} m)"
+        )
+    body.rings = rings
+    world.invalidate()
+    state.mark_dirty()
+
+
+def set_comet(state: AppState, body_id: int, on: bool) -> None:
+    body = _world(state).get(body_id)
+    if on and body.kind not in TEST_PARTICLE_KINDS:
+        raise ValueError(f"{body.name}: only satellites and asteroids can be comets")
+    body.comet = bool(on)
+    _world(state).invalidate()
     state.mark_dirty()
