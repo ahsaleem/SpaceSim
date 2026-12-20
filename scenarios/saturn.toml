@@ -1,0 +1,73 @@
+name = "Saturn and its rings"
+description = "Saturn with its main rings and six major moons on circular orbits in the ring plane."
+frame = "equatorial"
+max_dt = "5 min"
+
+# Saturn's pole is at RA 40.589 deg, Dec 83.537 deg. In the equatorial frame the ring plane is
+# therefore tilted 6.463 deg to the equator with its ascending node at RA 130.589 deg, so each
+# moon below uses i = 6.463, raan = 130.589 to sit exactly in the ring plane (zero inclination
+# relative to the rings).
+
+[[body]]
+name = "Saturn"
+kind = "planet"
+mass = "5.683e26 kg"
+radius = "58232 km"
+rotation_period = "38018 s"
+pole = [0.0854788, 0.0732358, 0.9936448]
+color = [0.9, 0.82, 0.6]
+rings = { inner = "74500 km", outer = "136780 km" }
+
+[[body]]
+name = "Mimas"
+kind = "moon"
+parent = "Saturn"
+mass = "3.7493e19 kg"
+radius = "198.2 km"
+color = [0.7, 0.7, 0.7]
+orbit = { a = "185539 km", i = 6.463, raan = 130.589 }
+
+[[body]]
+name = "Enceladus"
+kind = "moon"
+parent = "Saturn"
+mass = "1.0802e20 kg"
+radius = "252.1 km"
+color = [0.95, 0.97, 1.0]
+orbit = { a = "238042 km", i = 6.463, raan = 130.589 }
+
+[[body]]
+name = "Tethys"
+kind = "moon"
+parent = "Saturn"
+mass = "6.1745e20 kg"
+radius = "531.1 km"
+color = [0.85, 0.85, 0.85]
+orbit = { a = "294619 km", i = 6.463, raan = 130.589 }
+
+[[body]]
+name = "Dione"
+kind = "moon"
+parent = "Saturn"
+mass = "1.0955e21 kg"
+radius = "561.4 km"
+color = [0.8, 0.8, 0.8]
+orbit = { a = "377396 km", i = 6.463, raan = 130.589 }
+
+[[body]]
+name = "Rhea"
+kind = "moon"
+parent = "Saturn"
+mass = "2.3065e21 kg"
+radius = "763.8 km"
+color = [0.75, 0.75, 0.75]
+orbit = { a = "527108 km", i = 6.463, raan = 130.589 }
+
+[[body]]
+name = "Titan"
+kind = "moon"
+parent = "Saturn"
+mass = "1.3452e23 kg"
+radius = "2574.7 km"
+color = [0.9, 0.65, 0.3]
+orbit = { a = "1221870 km", i = 6.463, raan = 130.589 }

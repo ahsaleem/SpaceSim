@@ -95,6 +95,9 @@ _PARSERS = {
     "fixed_direction": _direction,
     "show_labels": _bool,
     "trail_length": _trail_length,
+    "show_belts": _bool,
+    "show_rings": _bool,
+    "show_tails": _bool,
 }
 
 

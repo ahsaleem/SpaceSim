@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 from spacesim.app.format import format_distance
-from spacesim.core.bodies import BodyKind, schwarzschild_radius
+from spacesim.core.bodies import Body, BodyKind, schwarzschild_radius
 from spacesim.core.hierarchy import soi_radius
 from spacesim.core.kepler import OrbitalElements
 from spacesim.core.units import G, parse_quantity
@@ -26,6 +28,13 @@ _LABELS = {
 _ANGLES = ("i", "raan", "argp", "nu")
 
 
+def _clear_radius(body: Body) -> float:
+    """Closest allowed distance from a body's centre: its surface, or 3 r_s for a black hole."""
+    if body.kind is BodyKind.BLACK_HOLE:
+        return 3 * schwarzschild_radius(body.mass)
+    return body.radius
+
+
 @dataclass
 class OrbitDraft:
     parent_id: int
@@ -41,6 +50,9 @@ class OrbitDraft:
     nu: float
     error: str = ""
     above_isco: bool = False  # parent is a black hole: altitudes are above 3 r_s, not a surface
+    # set for a body orbiting both bodies of a binary: the orbit is about the barycentre of
+    # parent and partner, mu sums all three, and parent_radius clears both bodies' surfaces
+    partner_id: int | None = None
 
     @classmethod
     def for_parent(
@@ -50,15 +62,25 @@ class OrbitDraft:
         body_mass: float,
         el: OrbitalElements | None = None,
         body_id: int | None = None,
+        partner_id: int | None = None,
     ) -> OrbitDraft:
         parent = world.get(parent_id)
-        radius = parent.radius
-        if parent.kind is BodyKind.BLACK_HOLE:
-            radius = 3 * schwarzschild_radius(parent.mass)
+        radius = _clear_radius(parent)
+        mass = parent.mass + body_mass
+        if partner_id is not None:  # orbit the pair's barycentre: clear both bodies' paths
+            members = [parent, world.get(partner_id)]
+            rows = [world.index_of(m.id) for m in members]
+            masses = np.array([m.mass for m in members])
+            centre = (world.pos[rows] * masses[:, None]).sum(axis=0) / masses.sum()
+            radius = max(
+                float(np.linalg.norm(world.pos[row] - centre)) + _clear_radius(m)
+                for row, m in zip(rows, members, strict=True)
+            )
+            mass += members[1].mass
         draft = cls(
             parent_id=parent_id,
             body_id=body_id,
-            mu=G * (parent.mass + body_mass),
+            mu=G * mass,
             parent_radius=radius,
             soi=soi_radius(world, parent_id),
             a=2 * radius,
@@ -67,7 +89,8 @@ class OrbitDraft:
             raan=0.0,
             argp=0.0,
             nu=0.0,
-            above_isco=parent.kind is BodyKind.BLACK_HOLE,
+            above_isco=parent.kind is BodyKind.BLACK_HOLE and partner_id is None,
+            partner_id=partner_id,
         )
         if el is not None and not el.is_open:
             draft.a, draft.e = el.a, el.e
@@ -222,6 +245,8 @@ class OrbitDraft:
     def is_valid_in(self, world: World) -> bool:
         ids = {b.id for b in world.bodies}
         if self.parent_id not in ids:
+            return False
+        if self.partner_id is not None and self.partner_id not in ids:
             return False
         if self.body_id is not None and self.body_id not in ids:
             return False

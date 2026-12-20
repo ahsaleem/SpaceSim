@@ -33,6 +33,29 @@ def uv_sphere(stacks: int = 48, slices: int = 96) -> tuple[np.ndarray, np.ndarra
     return verts, idx
 
 
+def annulus(segments: int = 128, rings: int = 1) -> np.ndarray:
+    """Unit annulus as a non-indexed triangle list of ``(cos, sin, t)`` float32 vertices.
+
+    ``t`` runs 0 at the inner edge to 1 at the outer edge, so a shader gets the radius from
+    ``mix(inner, outer, t)`` and the in-plane direction from ``(cos, sin)``. ``rings`` radial
+    subdivisions let a shader interpolate a varying profile across the width.
+    """
+    ang = np.linspace(0.0, 2.0 * math.pi, segments, endpoint=False)
+    t = np.linspace(0.0, 1.0, rings + 1)
+    verts = np.empty((rings + 1, segments, 3), dtype=np.float32)
+    verts[..., 0] = np.cos(ang)
+    verts[..., 1] = np.sin(ang)
+    verts[..., 2] = t[:, None]
+    k = np.arange(segments)
+    nxt = (k + 1) % segments
+    quads = []
+    for ring in range(rings):
+        a, b = ring * segments + k, ring * segments + nxt
+        c, d = a + segments, b + segments
+        quads.append(np.stack([a, b, c, b, d, c], axis=1).ravel())
+    return verts.reshape(-1, 3)[np.concatenate(quads)]
+
+
 def to_render_space(pos: np.ndarray, origin: np.ndarray) -> np.ndarray:
     """Subtract the floating origin in float64, then cast to float32."""
     return (np.asarray(pos, dtype=np.float64) - np.asarray(origin, dtype=np.float64)).astype(

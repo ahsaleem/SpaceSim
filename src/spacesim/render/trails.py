@@ -6,8 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.units import G
+from spacesim.core.hierarchy import orbit_reference, osculating_elements
 from spacesim.core.world import World
 
 OPEN_ORBIT_INTERVAL = 600.0  # s between samples when there is no closed orbit
@@ -47,10 +46,10 @@ class Trails:
         osc = osculating_elements(world, body_id)
         if osc is None:
             return OPEN_ORBIT_INTERVAL
-        primary_id, el = osc
+        _primary_id, el = osc
         if el.is_open:
             return OPEN_ORBIT_INTERVAL
-        mu = G * (world.get(body_id).mass + world.get(primary_id).mass)
+        mu = orbit_reference(world, body_id)[2]
         period = el.period(mu)
         if not np.isfinite(period) or period <= 0.0:
             return OPEN_ORBIT_INTERVAL

@@ -30,6 +30,7 @@ class AppState:
     options: RenderOptions
     trails: Trails
     selected_id: int | None = None
+    selected_belt: int | None = None  # a belt id; selecting a belt clears selected_id and vice versa
     ghost: Ghost | None = None  # draft orbit shown dashed while editing
     edit: OrbitDraft | None = None  # Inspector orbit edit in progress
     status: str = ""

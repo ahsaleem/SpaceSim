@@ -26,6 +26,26 @@ MAX_DRAG = 100.0  # m^2/kg
 MAX_J2 = 0.1
 
 
+@dataclass(frozen=True)
+class Rings:
+    """A flat ring system in the body's equatorial plane. inner/outer are in metres from its centre."""
+
+    inner: float
+    outer: float
+    color: tuple[float, float, float] = (0.85, 0.8, 0.7)
+    opacity: float = 0.8
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.inner) and math.isfinite(self.outer) and 0 < self.inner < self.outer):
+            raise ValueError(f"rings: need 0 < inner < outer, got {self.inner}, {self.outer}")
+        color = tuple(float(c) for c in self.color)
+        if len(color) != 3 or not all(math.isfinite(c) and 0.0 <= c <= 1.0 for c in color):
+            raise ValueError(f"rings: color must be three values in [0, 1], got {self.color}")
+        object.__setattr__(self, "color", color)
+        if not (math.isfinite(self.opacity) and 0.0 <= self.opacity <= 1.0):
+            raise ValueError(f"rings: opacity must be in [0, 1], got {self.opacity}")
+
+
 def schwarzschild_radius(mass: float) -> float:
     return 2 * G * mass / C**2
 
@@ -48,6 +68,8 @@ class Body:
     pole: tuple[float, float, float] = (0.0, 0.0, 1.0)  # spin axis, normalised on creation
     atmosphere: bool = False  # exerts drag on test particles
     drag: float = 0.0  # Cd*A/m in m^2/kg; used when this body is a test particle
+    rings: Rings | None = None
+    comet: bool = False  # draws a tail pointing away from the nearest star
 
     def __post_init__(self) -> None:
         self.kind = BodyKind(self.kind)
@@ -66,6 +88,13 @@ class Body:
             raise ValueError(f"body '{self.name}': j2 must be in [0, {MAX_J2}), got {self.j2}")
         if not (math.isfinite(self.drag) and 0.0 <= self.drag <= MAX_DRAG):
             raise ValueError(f"body '{self.name}': drag must be in [0, {MAX_DRAG:g}] m^2/kg, got {self.drag}")
+        if self.rings is not None and self.rings.inner < self.radius:
+            raise ValueError(
+                f"body '{self.name}': rings inner radius {self.rings.inner:g} m is inside the "
+                f"body (radius {self.radius:g} m)"
+            )
+        if self.comet and self.kind not in TEST_PARTICLE_KINDS:
+            raise ValueError(f"body '{self.name}': only satellites and asteroids can be comets")
         pole = tuple(float(c) for c in self.pole)
         norm = math.hypot(*pole) if len(pole) == 3 and all(map(math.isfinite, pole)) else 0.0
         if norm == 0.0:

@@ -8,7 +8,7 @@ from enum import StrEnum
 import numpy as np
 
 from spacesim.core.bodies import Body
-from spacesim.core.hierarchy import find_primary, osculating_elements
+from spacesim.core.hierarchy import orbit_reference, osculating_elements
 from spacesim.core.kepler import _wrap, time_to_true_anomaly
 from spacesim.core.propulsion import (
     Maneuver,
@@ -17,7 +17,6 @@ from spacesim.core.propulsion import (
     delta_v_remaining,
     mass_after,
 )
-from spacesim.core.units import G
 from spacesim.core.world import World
 
 
@@ -53,13 +52,12 @@ def apply_burn(world: World, body_id: int, prograde: float, normal: float, radia
     body = world.get(body_id)
     row = world.index_of(body_id)
     wanted = math.hypot(prograde, normal, radial)
-    primary = find_primary(world, body_id)
-    if primary is None:
+    ref = orbit_reference(world, body_id)
+    if ref is None:
         r_rel, v_rel = world.pos[row].copy(), world.vel[row].copy()
     else:
-        prow = world.index_of(primary)
-        r_rel = world.pos[row] - world.pos[prow]
-        v_rel = world.vel[row] - world.vel[prow]
+        r_rel = world.pos[row] - ref[0]
+        v_rel = world.vel[row] - ref[1]
     frame, fallback = burn_frame(r_rel, v_rel)
 
     available = delta_v_remaining(body.mass, body.engine)
@@ -107,7 +105,7 @@ def node_time(world: World, body_id: int, at: NodeAt, duration: float = 0.0) -> 
     found = osculating_elements(world, body_id)
     if found is None:
         raise ValueError("no primary to measure the orbit against")
-    primary_id, el = found
+    _primary_id, el = found
     if el.is_open:
         raise ValueError("orbit is open")
     if at in (NodeAt.ASCENDING, NodeAt.DESCENDING) and (
@@ -120,7 +118,7 @@ def node_time(world: World, body_id: int, at: NodeAt, duration: float = 0.0) -> 
         NodeAt.ASCENDING: -el.argp,
         NodeAt.DESCENDING: math.pi - el.argp,
     }[at]
-    mu = G * (world.get(body_id).mass + world.get(primary_id).mass)
+    mu = orbit_reference(world, body_id)[2]
     return world.time + time_to_true_anomaly(el, mu, _wrap(target))
 
 

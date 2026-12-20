@@ -32,7 +32,7 @@ OpenGL 3.3. Add `--frames 300` to have it exit by itself after 300 frames.
 | `.` and `,` | Faster / slower time warp |
 | `F` | Focus the selected body |
 | `Home` | Return to the default focus |
-| `Delete` | Remove the selected body (asks first) |
+| `Delete` | Remove the selected body or belt (asks first) |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | New / open / save a scenario |
 | `Ctrl+A` | Add a body |
 | `Ctrl+R` | Reset to start |
@@ -87,6 +87,59 @@ View > Lighting & display... is a dockable window: light intensity (30-500 %), l
 3000 K, 5500 K, 7000 K or a custom colour), ambient level, and the light source (stars, a camera
 headlight, or a fixed direction). Any body can glow and light the others: tick **Emits light** in its
 Inspector. These settings persist between runs in `spacesim_settings.toml` in the working directory.
+
+## Celestial zoo
+
+![Saturn with its rings, casting a shadow on the ring plane, and its moons](docs/zoo.png)
+
+- **Belts.** A belt is thousands of rocks drawn as particles on Kepler orbits about a parent body (or
+  about a pair of bodies). Rocks are not simulated as bodies, so they cost almost nothing to move;
+  they are not pulled by or pulling on anything. A distant belt fades into a translucent band (level
+  of detail); up close its rocks are drawn as points 1-3 pixels across. A scenario may hold at most
+  50,000 rocks in total, and 20,000 per belt. Add one with Bodies > Add belt... or edit it in the
+  Inspector; Remove belt... and the Delete key ask before removing it.
+- **Rings.** Give a planet `rings = { inner = "74500 km", outer = "136780 km" }`. The rings lie in the
+  planet's equatorial plane (its `pole`), are banded, and the planet casts a shadow on them.
+- **Comets.** Mark an asteroid with `comet = true`. Near a star it grows an ion tail pointing away from
+  the star and a curved dust tail.
+- **Binary stars.** Two comparable bodies of the same kind that orbit each other closely are treated
+  as a binary. A body or belt far outside the pair (more than three times their separation) orbits the
+  pair's barycentre, and its orbit is shown and edited that way. Give the lighter star the heavier one
+  as its `parent`, and make the masses unequal, so the pair can be recognised.
+
+```toml
+[[body]]
+name = "Saturn"
+kind = "planet"
+mass = "5.683e26 kg"
+radius = "58232 km"
+pole = [0.0855, 0.0732, 0.9936]
+rings = { inner = "74500 km", outer = "136780 km", color = [0.85, 0.8, 0.7], opacity = 0.8 }
+
+[[body]]
+name = "Halley's Comet"
+kind = "asteroid"
+parent = "Sun"
+mass = "2.2e14 kg"
+radius = "5.5 km"
+comet = true
+orbit = { a = "17.83 AU", e = 0.967, i = 162.3 }
+
+[[belt]]
+name = "Main belt"
+parent = "Sun"                # or a list of two bodies: ["Star A", "Star B"]
+inner = "2.1 AU"
+outer = "3.3 AU"
+count = 12000                 # required
+max_e = 0.15                  # optional: largest eccentricity (default 0.1)
+tilt = 0                      # optional: mean-plane tilt in degrees
+spread = 6                    # optional: scatter above and below the plane, degrees
+color = [0.6, 0.55, 0.5]      # optional
+seed = 0                      # optional: same seed, same belt
+```
+
+View > Lighting & display has **Belts**, **Rings** and **Comet tails** checkboxes to hide each of
+them, which helps on slower graphics cards.
 
 ## Spaceflight
 
@@ -189,6 +242,12 @@ Scenarios are TOML files in [`scenarios/`](scenarios/):
 | `solar_system.toml` | The Sun, 8 planets and the Moon, from JPL J2000 elements |
 | `leo_to_geo.toml` | A transfer stage with an engine and two planned burns from low Earth orbit to GEO |
 | `black_hole_flyby.toml` | A 5 solar-mass black hole ploughs through a three-planet system |
+| `saturn.toml` | Saturn with its rings and six major moons in the ring plane |
+| `binary_star.toml` | Two stars, a circumbinary planet and a belt around the pair (opens paused) |
+
+`solar_system.toml` also includes a 12,000-rock main asteroid belt and Halley's Comet. Halley is
+moved for show: it starts near perihelion, about 0.9 AU from the Sun with its tail out, rather than
+at its real J2000 position near aphelion.
 
 ### Writing your own
 
@@ -295,8 +354,8 @@ physics can be tested in milliseconds without a window. See [CONTRIBUTING.md](CO
 
 - **Phase 3:** done. 3A friendly controls and 3B spaceflight: burns, manoeuvres, predicted paths and
   TLE/NORAD import.
-- **Phase 4:** asteroid belts, planetary rings and black-hole lensing, plus drag and J2 for imported
-  satellites.
+- **Phase 4:** 4A (drag and J2 for imported satellites) and 4B (asteroid belts, planetary rings,
+  comets with tails and binary stars) are done. Black-hole lensing is still to come.
 - **Phase 5:** polish, including dragging orbits and manoeuvre nodes directly in the 3D view.
 
 The full design is in [docs/superpowers/specs/2026-12-16-spacesim-v2-design.md](docs/superpowers/specs/2026-12-16-spacesim-v2-design.md).

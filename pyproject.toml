@@ -27,7 +27,11 @@ packages = ["src/spacesim"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["gl: needs an OpenGL context"]
+addopts = '-m "not perf"'
+markers = [
+    "gl: needs an OpenGL context",
+    "perf: wall-clock benchmarks; run with -m perf",
+]
 
 [tool.ruff]
 line-length = 100

@@ -1,10 +1,11 @@
 """Collisions: overlapping bodies merge (massive) or are destroyed (test particles)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from spacesim.core.bodies import BodyKind
+from spacesim.core.belts import reparent_belts
+from spacesim.core.bodies import Body, BodyKind
 from spacesim.core.perturbations import BURNUP_ALTITUDE
 from spacesim.core.world import World
 
@@ -53,6 +54,14 @@ def _overlapping_pairs(world: World, burnup: bool) -> list[tuple[float, int, int
     return sorted(pairs.values())
 
 
+def _fit_rings(body: Body) -> None:
+    """Keep rings outside a body that grew: push their inner edge out, or drop rings swallowed whole."""
+    rings = body.rings
+    if rings is None or rings.inner >= body.radius:
+        return
+    body.rings = replace(rings, inner=body.radius) if body.radius < rings.outer else None
+
+
 def resolve_collisions(world: World, burnup: bool = False) -> list[CollisionEvent]:
     """Merge or destroy overlapping bodies. With burnup (perturbations on), test particles
     below BURNUP_ALTITUDE over an atmosphere body are destroyed as if they hit its surface."""
@@ -74,10 +83,12 @@ def resolve_collisions(world: World, burnup: bool = False) -> list[CollisionEven
             world.vel[i] = (m1 * world.vel[i] + m2 * world.vel[j]) / total
             if absorber.kind is not BodyKind.BLACK_HOLE:
                 absorber.radius = (absorber.radius**3 + absorbed.radius**3) ** (1 / 3)
+                _fit_rings(absorber)
             world.set_mass(absorber.id, total)
         for child in world.children_of(absorbed.id):
             if child.id != absorber.id:
                 child.parent_id = absorber.id  # moons of a swallowed planet now orbit the absorber
+        reparent_belts(world, absorbed.id, absorber.id)  # before remove() would drop them
         world.remove(absorbed.id)
         gone.add(absorbed.id)
         events.append(

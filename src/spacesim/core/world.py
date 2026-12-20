@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from spacesim.core.belts import MAX_TOTAL_ROCKS, Belt, parent_state
 from spacesim.core.bodies import TEST_PARTICLE_KINDS, Body, BodyKind, schwarzschild_radius
 
 
@@ -21,6 +22,9 @@ class World:
         self._next_id = 0
         self.edits: int = 0  # bumped by invalidate(): stepping alone never changes it
         self._arrays: dict[str, np.ndarray] = {}
+        self.belts: list[Belt] = []
+        self._next_belt_id = 0
+        self.pending_notices: list[str] = []  # posted by remove(); Simulation drains them to events
 
     def __len__(self) -> int:
         return len(self.bodies)
@@ -62,18 +66,48 @@ class World:
         for child in self.bodies:
             if child.parent_id == body_id:
                 child.parent_id = body.parent_id
+        for belt in [b for b in self.belts if body_id in b.parent_ids]:
+            self.belts.remove(belt)
+            self.pending_notices.append(f"{belt.name}: removed with {body.name}")
         self.invalidate()
         return body
 
-    def copy(self, drop: Iterable[int] = ()) -> "World":
+    def add_belt(self, belt: Belt) -> int:
+        """Add a belt, assign its id and epoch it to its parent's mu. Returns the belt id."""
+        try:
+            _, mu = parent_state(self, belt)
+        except KeyError as exc:
+            raise ValueError(f"belt '{belt.name}': parent {belt.parent} is not in the world") from exc
+        if not mu > 0:
+            raise ValueError(f"belt '{belt.name}': parent must have mass")
+        total = sum(b.count for b in self.belts) + belt.count
+        if total > MAX_TOTAL_ROCKS:
+            raise ValueError(f"belts total {total:,} rocks; the limit is {MAX_TOTAL_ROCKS:,}")
+        belt.id = self._next_belt_id
+        self._next_belt_id += 1
+        belt.mu = mu
+        self.belts.append(belt)
+        return belt.id
+
+    def remove_belt(self, belt_id: int) -> Belt:
+        for k, belt in enumerate(self.belts):
+            if belt.id == belt_id:
+                return self.belts.pop(k)
+        raise KeyError(belt_id)
+
+    def copy(self, drop: Iterable[int] = (), drop_belts: bool = False) -> "World":
         """Deep copy keeping ids, _next_id and time; omit the `drop` ids in one pass.
 
-        Children of a dropped body are re-parented as remove() does.
+        Children of a dropped body are re-parented as remove() does. Belts are copied (with their
+        epoch state) unless drop_belts is set or a parent body is dropped; no Notice is posted.
         """
         dropped = set(drop)
         out = World()
         out.time = self.time
         out._next_id = self._next_id
+        out._next_belt_id = self._next_belt_id
+        if not drop_belts:
+            out.belts = [b.clone() for b in self.belts if not dropped.intersection(b.parent_ids)]
         keep = [row for row, b in enumerate(self.bodies) if b.id not in dropped]
         parents = {b.id: b.parent_id for b in self.bodies}
         for row in keep:

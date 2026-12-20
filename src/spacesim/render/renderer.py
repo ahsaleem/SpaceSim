@@ -9,13 +9,16 @@ from importlib.resources import files
 import moderngl
 import numpy as np
 
+from spacesim.core import belts as belt_core
 from spacesim.core.bodies import BodyKind
-from spacesim.core.hierarchy import osculating_elements
-from spacesim.core.kepler import OrbitalElements, conic_points
+from spacesim.core.hierarchy import orbit_reference
+from spacesim.core.kepler import OrbitalElements, conic_points, state_to_elements
 from spacesim.core.prediction import PredictedPath
 from spacesim.core.world import World
+from spacesim.render import comet as comet_geo
+from spacesim.render.belt_lod import ROCKS_NONE_PX, belt_projected_diameter, rock_alpha
 from spacesim.render.camera import OrbitCamera
-from spacesim.render.geometry import display_radius, to_render_space, uv_sphere
+from spacesim.render.geometry import annulus, display_radius, to_render_space, uv_sphere
 from spacesim.render.lighting import MAX_LIGHTS, LightMode, select_lights
 from spacesim.render.textures import TextureCache
 from spacesim.render.trails import Trails
@@ -34,6 +37,15 @@ GHOST_COLOR = (1.0, 0.85, 0.2, 0.9)
 GHOST_POINTS = 256
 LINE_VERTEX_BYTES = 7 * 4  # position (3f) + RGBA (4f)
 LINE_INITIAL_VERTICES = 65536
+BAND_ALPHA = 0.35
+BAND_SEGMENTS = 128
+BAND_RINGS = 8
+RING_SEGMENTS = 128
+ROCK_PX_FULL = 1200.0  # projected belt size at which rocks reach 3 px (1 px at ROCKS_NONE_PX)
+BELT_INITIAL_ROCKS = 20_000
+COMA_MIN_PX = 8.0  # coma glow half-extent, pixels, at the least
+COMA_SCALE = 3.0
+TAIL_WIDTH = 0.03  # ion half-width at the head, as a fraction of the tail length
 PHASE_COLORS = (  # predicted path, by how many burns came before a segment
     (0.75, 0.75, 0.75, 0.8),
     (1.0, 0.6, 0.15, 0.9),
@@ -65,10 +77,28 @@ def model_matrix(centre: np.ndarray, angle: float, radius: float) -> np.ndarray:
 
 @dataclass
 class Ghost:
-    """A draft orbit drawn dashed around its parent while the user edits it."""
+    """A draft orbit drawn dashed around its parent while the user edits it.
+
+    With partner_id it is drawn around the barycentre of the parent and the partner (a body that
+    orbits both stars of a binary).
+    """
 
     parent_id: int
     elements: OrbitalElements
+    partner_id: int | None = None
+
+
+def ghost_centre(world: World, ghost: Ghost) -> np.ndarray | None:
+    """World position the ghost orbit is drawn around, or None once a body it needs is gone."""
+    ids = (ghost.parent_id,) if ghost.partner_id is None else (ghost.parent_id, ghost.partner_id)
+    try:
+        rows = [world.index_of(i) for i in ids]
+    except KeyError:
+        return None
+    if len(rows) == 1:
+        return world.pos[rows[0]].copy()
+    masses = np.array([world.bodies[r].mass for r in rows])
+    return (world.pos[rows] * masses[:, None]).sum(axis=0) / masses.sum()
 
 
 def dash(points: np.ndarray, closed: bool) -> np.ndarray:
@@ -86,6 +116,9 @@ def dash(points: np.ndarray, closed: bool) -> np.ndarray:
 @dataclass
 class RenderOptions:
     show_orbits: bool = True
+    show_belts: bool = True
+    show_rings: bool = True
+    show_tails: bool = True
     show_trails: bool = True
     min_px: float = 4.0
     exaggerate: bool = True  # if False, min_px is treated as 0
@@ -137,6 +170,27 @@ class Renderer:
         self._line_vao: moderngl.VertexArray | None = None
         self._grow_lines(LINE_INITIAL_VERTICES)
 
+        self._belt_prog = ctx.program(
+            vertex_shader=_shader("belt.vert"), fragment_shader=_shader("belt.frag")
+        )
+        self._band_prog = ctx.program(
+            vertex_shader=_shader("band.vert"), fragment_shader=_shader("band.frag")
+        )
+        self._set(self._belt_prog, "u_fcoef", FCOEF)
+        self._set(self._band_prog, "u_fcoef", FCOEF)
+        self._band_vbo = ctx.buffer(annulus(BAND_SEGMENTS, BAND_RINGS).tobytes())
+        self._band_vao = ctx.vertex_array(self._band_prog, [(self._band_vbo, "3f", "in_ring")])
+        self._ring_prog = ctx.program(
+            vertex_shader=_shader("ring.vert"), fragment_shader=_shader("ring.frag")
+        )
+        self._set(self._ring_prog, "u_fcoef", FCOEF)
+        self._ring_vbo = ctx.buffer(annulus(RING_SEGMENTS).tobytes())
+        self._ring_vao = ctx.vertex_array(self._ring_prog, [(self._ring_vbo, "3f", "in_ring")])
+        self._rock_capacity = 0
+        self._rock_vbo: moderngl.Buffer | None = None
+        self._rock_vao: moderngl.VertexArray | None = None
+        self._grow_rocks(BELT_INITIAL_ROCKS)
+
         self._size: tuple[int, int] | None = None
         self._color: moderngl.Texture | None = None
         self._depth: moderngl.Renderbuffer | None = None
@@ -157,6 +211,15 @@ class Renderer:
         self._line_vao = self.ctx.vertex_array(
             self._line_prog, [(self._line_vbo, "3f 4f", "in_pos", "in_color")]
         )
+
+    def _grow_rocks(self, rocks: int) -> None:
+        """(Re)allocate the one shared rock buffer; belts are packed into it each frame."""
+        for obj in (self._rock_vao, self._rock_vbo):
+            if obj is not None:
+                obj.release()
+        self._rock_capacity = rocks
+        self._rock_vbo = self.ctx.buffer(reserve=rocks * 12, dynamic=True)
+        self._rock_vao = self.ctx.vertex_array(self._belt_prog, [(self._rock_vbo, "3f", "in_pos")])
 
     def _ensure_target(self, w: int, h: int) -> None:
         if self._size == (w, h):
@@ -254,6 +317,10 @@ class Renderer:
             elif body.kind is BodyKind.BLACK_HOLE:
                 mode = _MODE_BLACK_HOLE
                 glows.append((centre, r * BLACK_HOLE_RING_SCALE, _GLOW_RING, BLACK_HOLE_RING_COLOR))
+            elif body.comet:
+                px_to_m = 2.0 * float(dist[i]) * math.tan(camera.fov_y / 2.0) / h
+                coma = max(r * COMA_SCALE, COMA_MIN_PX * px_to_m)
+                glows.append((centre, coma, _GLOW_STAR, comet_geo.DUST_COLOR))
             self._set(prog, "u_mode", mode)
 
             day = None if mode == _MODE_BLACK_HOLE else self.textures.get(body.texture)
@@ -270,9 +337,15 @@ class Renderer:
             self._set(prog, "u_selected", body.id == selected_id)
             self._sphere.render(moderngl.TRIANGLES)
 
+        if options.show_belts and world.belts:
+            self._draw_belts(world, origin, eye, view, proj, h, options)
+        if options.show_rings:
+            self._draw_rings(world, centres, radii, view, proj, forward, eye)
         self._draw_lines(
             world, origin, view, proj, options, selected_id, trails, ghost, prediction
         )
+        if options.show_tails:
+            self._draw_tails(world, origin, eye, view, proj, forward, radii)
         if glows:
             self._draw_glows(glows, view, proj)
 
@@ -296,12 +369,14 @@ class Renderer:
                 except KeyError:
                     pass
             if options.show_orbits:
-                osc = osculating_elements(world, body.id)
-                if osc is not None:
-                    primary_id, el = osc
+                ref = orbit_reference(world, body.id)
+                if ref is not None:
+                    centre_pos, centre_vel, mu, _primary_id = ref
+                    row = world.index_of(body.id)
+                    el = state_to_elements(mu, world.pos[row] - centre_pos, world.vel[row] - centre_vel)
                     pts = conic_points(el, ORBIT_POINTS)
                     if pts.any():
-                        centre = world.pos[world.index_of(primary_id)] - origin
+                        centre = centre_pos - origin
                         rgba = (
                             SELECTED_ORBIT_COLOR
                             if body.id == selected_id
@@ -320,11 +395,9 @@ class Renderer:
                     rgba[:, 3] = np.linspace(0.0, TRAIL_MAX_ALPHA, len(pts))
                     add(moderngl.LINE_STRIP, pts, rgba)
         if ghost is not None:
-            try:
-                centre = world.pos[world.index_of(ghost.parent_id)] - origin
-            except KeyError:
-                centre = None  # the parent is gone: nothing to draw around
+            centre = ghost_centre(world, ghost)  # None: the parent is gone, nothing to draw around
             if centre is not None:
+                centre = centre - origin
                 pts = conic_points(ghost.elements, GHOST_POINTS)
                 if pts.any():
                     pairs = dash(pts + centre, closed=not ghost.elements.is_open)
@@ -393,13 +466,172 @@ class Renderer:
             else:
                 pos[k, :3] = view[:3, :3] @ light.direction
             colors[k] = light.color
-        prog = self._body_prog
-        if "u_lights" in prog:
-            prog["u_lights"].write(pos.astype("f4").tobytes())
-        if "u_light_colors" in prog:
-            prog["u_light_colors"].write(colors.astype("f4").tobytes())
-        self._set(prog, "u_light_count", len(lights))
-        self._set(prog, "u_ambient", float(options.ambient))
+        for prog in (self._body_prog, self._belt_prog, self._ring_prog):
+            if "u_lights" in prog:
+                prog["u_lights"].write(pos.astype("f4").tobytes())
+            if "u_light_colors" in prog:
+                prog["u_light_colors"].write(colors.astype("f4").tobytes())
+            self._set(prog, "u_light_count", len(lights))
+            self._set(prog, "u_ambient", float(options.ambient))
+
+    def _draw_belts(self, world, origin, eye, view, proj, h, options) -> None:
+        """Rocks as lit points when the belt looks big, a translucent band when it looks small.
+
+        Belts that are band-only never reach belt_positions, so far belts cost nothing per rock.
+        """
+        rot = view[:3, :3]
+        drawn: list[tuple[belt_core.Belt, np.ndarray, float, float]] = []  # belt, centre, rock alpha, px
+        chunks: list[np.ndarray] = []
+        spans: list[tuple[int, int]] = []
+        total = 0
+        for belt in world.belts:
+            try:
+                centre, _mu = belt_core.parent_state(world, belt)
+            except KeyError:
+                continue
+            centre = centre - origin
+            px = belt_projected_diameter(centre, belt.outer, view, proj, h)
+            alpha = rock_alpha(px)
+            drawn.append((belt, centre, alpha, px))
+            if alpha > 0.0:
+                rel = belt_core.belt_positions(world, belt) - (origin + eye)  # float64, eye-relative
+                chunks.append(rel.astype(np.float32))
+                spans.append((total, len(rel)))
+                total += len(rel)
+            else:
+                spans.append((total, 0))
+
+        ctx = self.ctx
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.DEFAULT_BLENDING
+        if total:
+            if total > self._rock_capacity:
+                self._grow_rocks(max(total, 2 * self._rock_capacity))
+            self._rock_vbo.orphan()
+            self._rock_vbo.write(np.concatenate(chunks).tobytes())
+            prog = self._belt_prog
+            prog["u_rot"].write(to_gl(rot))  # 3x3, column-major
+            prog["u_proj"].write(to_gl(proj))
+            ctx.enable(moderngl.PROGRAM_POINT_SIZE)
+            for (belt, _centre, alpha, px), (first, count) in zip(drawn, spans, strict=True):
+                if not count:
+                    continue
+                t = min(1.0, max(0.0, (px - ROCKS_NONE_PX) / (ROCK_PX_FULL - ROCKS_NONE_PX)))
+                self._set(prog, "u_size", 1.0 + 2.0 * t)
+                self._set(prog, "u_near_ref", float(belt.outer))
+                self._set(prog, "u_color", tuple(float(c) for c in belt.color))
+                self._set(prog, "u_alpha", float(alpha))
+                self._rock_vao.render(moderngl.POINTS, vertices=count, first=first)
+
+        ctx.disable(moderngl.CULL_FACE)
+        self._fbo.depth_mask = False
+        prog = self._band_prog
+        prog["u_proj"].write(to_gl(proj))
+        for belt, centre, alpha, _px in drawn:
+            if alpha >= 1.0:
+                continue
+            c, s = math.cos(belt.tilt), math.sin(belt.tilt)
+            axes = rot @ np.array([[1.0, 0.0], [0.0, c], [0.0, s]])  # plane x, y in view space
+            centre_view = (view @ np.append(centre, 1.0))[:3]
+            self._set(prog, "u_center", tuple(centre_view))
+            self._set(prog, "u_axis_x", tuple(axes[:, 0]))
+            self._set(prog, "u_axis_y", tuple(axes[:, 1]))
+            self._set(prog, "u_inner", float(belt.inner))
+            self._set(prog, "u_outer", float(belt.outer))
+            self._set(prog, "u_color", tuple(float(x) for x in belt.color))
+            self._set(prog, "u_alpha", float((1.0 - alpha) * BAND_ALPHA))
+            self._band_vao.render(moderngl.TRIANGLES)
+
+    def _draw_rings(self, world, centres, radii, view, proj, forward, eye) -> None:
+        """Banded, lit, translucent rings in each ringed body's equatorial plane.
+
+        Drawn after the opaque bodies, depth-tested without writing, so the planet hides the far
+        half of the ring. Ring radii grow with the body's exaggerated radius.
+        """
+        ringed = [i for i, b in enumerate(world.bodies) if b.rings is not None and radii[i] > 0.0]
+        if not ringed:
+            return
+        ctx = self.ctx
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.DEFAULT_BLENDING
+        self._fbo.depth_mask = False
+        prog = self._ring_prog
+        prog["u_proj"].write(to_gl(proj))
+        rot = view[:3, :3]
+        for i in ringed:
+            body = world.bodies[i]
+            rings = body.rings
+            scale = float(radii[i]) / body.radius if body.radius > 0 else 1.0
+            outer = rings.outer * scale
+            if (centres[i] - eye) @ forward < -outer:  # wholly behind the camera
+                continue
+            pole = np.asarray(body.pole, dtype=np.float64)
+            helper = np.array([1.0, 0.0, 0.0]) if abs(pole[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+            ax = np.cross(pole, helper)
+            ax /= np.linalg.norm(ax)
+            ay = np.cross(pole, ax)
+            self._set(prog, "u_center", tuple((view @ np.append(centres[i], 1.0))[:3]))
+            self._set(prog, "u_axis_x", tuple(rot @ ax))
+            self._set(prog, "u_axis_y", tuple(rot @ ay))
+            self._set(prog, "u_normal", tuple(rot @ pole))
+            self._set(prog, "u_inner", float(rings.inner * scale))
+            self._set(prog, "u_outer", float(outer))
+            self._set(prog, "u_planet_radius", float(radii[i]))
+            self._set(prog, "u_color", rings.color)
+            self._set(prog, "u_opacity", float(rings.opacity))
+            self._ring_vao.render(moderngl.TRIANGLES)
+
+    def _draw_tails(self, world, origin, eye, view, proj, forward, radii) -> None:
+        """Additive ion (blue) and dust (yellow) ribbons, fading to nothing at the tip.
+
+        Built in float64 relative to the floating origin, like the orbit lines, and drawn with the
+        line program: depth-tested, no depth write.
+        """
+        data: list[np.ndarray] = []
+        for i, body in enumerate(world.bodies):
+            if not body.comet or radii[i] <= 0.0:
+                continue
+            axis = comet_geo.anti_star_direction(world, body.id)
+            r_star = comet_geo.dominant_star_distance(world, body.id)
+            if axis is None or r_star is None:
+                continue
+            length = comet_geo.tail_length(r_star)
+            if length <= 0.0:
+                continue
+            pos = world.pos[i] - origin
+            if (pos - eye) @ forward < -length:  # the whole tail is behind the camera
+                continue
+            ion, dust = comet_geo.tail_ribbons(
+                pos, world.vel[i], axis, length, eye, TAIL_WIDTH * length
+            )
+            fade = comet_geo.tail_fade() * comet_geo.tail_brightness(r_star)
+            for strip, color in ((ion, comet_geo.ION_COLOR), (dust, comet_geo.DUST_COLOR)):
+                v = np.empty((len(strip), 7), dtype=np.float32)
+                v[:, :3] = strip
+                v[:, 3:6] = np.asarray(color, dtype=np.float32) * fade[:, None]  # premultiplied
+                v[:, 6] = 1.0
+                data.append(v)
+        if not data:
+            return
+        total = sum(len(v) for v in data)
+        if total > self._line_capacity:
+            self._grow_lines(max(total, 2 * self._line_capacity))
+        self._line_vbo.orphan()
+        self._line_vbo.write(np.concatenate(data).tobytes())
+
+        ctx = self.ctx
+        ctx.disable(moderngl.CULL_FACE)
+        ctx.enable(moderngl.BLEND)
+        ctx.blend_func = moderngl.ADDITIVE_BLENDING
+        self._fbo.depth_mask = False
+        prog = self._line_prog
+        prog["u_view"].write(to_gl(view))
+        prog["u_proj"].write(to_gl(proj))
+        for k in range(len(data)):
+            self._line_vao.render(
+                moderngl.TRIANGLE_STRIP, vertices=2 * comet_geo.SEGMENTS, first=k * 2 * comet_geo.SEGMENTS
+            )
 
     def _draw_glows(self, glows, view: np.ndarray, proj: np.ndarray) -> None:
         ctx = self.ctx

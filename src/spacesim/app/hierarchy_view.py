@@ -1,10 +1,13 @@
-"""Pure view-model of the body hierarchy: menu/tree nodes, Remove wording, Focus choices."""
+"""Pure view-model of the body hierarchy: menu/tree nodes, Remove wording, Focus choices,
+the Inspector's "Around" text."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from spacesim.core.belts import Belt
 from spacesim.core.bodies import BodyKind
+from spacesim.core.hierarchy import circumbinary_pair
 from spacesim.core.world import World
 
 MENU_GROUP = 50  # more children than this are split into labelled groups of this size
@@ -62,6 +65,13 @@ def remove_message(world: World, body_id: int) -> str:
     return f"Remove {body.name}? {_listing(world, kids)} will {fate}."
 
 
+def around_text(world: World, body_id: int, primary_id: int) -> str:
+    """The Inspector's "Around" value: the primary, or "A + B" for a circumbinary orbit."""
+    pair = circumbinary_pair(world, body_id)
+    ids = pair if pair is not None else (primary_id,)
+    return " + ".join(world.get(i).name for i in ids)
+
+
 def focus_choices(world: World) -> list[tuple[int, str]]:
     """(id, name indented two spaces per level), depth-first."""
     out: list[tuple[int, str]] = []
@@ -73,4 +83,16 @@ def focus_choices(world: World) -> list[tuple[int, str]]:
 
     for root in tree(world):
         walk(root, 0)
+    return out
+
+
+def belts_by_anchor(world: World) -> dict[int, list[Belt]]:
+    """Belts listed under the body they hang from; a pair's belts go under its heavier body."""
+    out: dict[int, list[Belt]] = {}
+    for belt in world.belts:
+        ids = [i for i in belt.parent_ids if i in {b.id for b in world.bodies}]
+        if not ids:
+            continue
+        anchor = min(ids, key=lambda i: (-world.get(i).mass, i))
+        out.setdefault(anchor, []).append(belt)
     return out

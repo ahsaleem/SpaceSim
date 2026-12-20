@@ -1,3 +1,4 @@
+import math
 import pathlib
 from datetime import UTC, datetime
 
@@ -6,6 +7,7 @@ import pytest
 
 from spacesim.core.hierarchy import find_primary
 from spacesim.core.scenario import ScenarioError, dumps_scenario, load_scenario, loads_scenario
+from spacesim.core.units import AU
 from spacesim.paths import SCENARIO_DIR
 
 MINI = '''
@@ -319,3 +321,206 @@ def test_bundled_earth_has_j2_and_atmosphere(name):
     earth = load_scenario(SCENARIO_DIR / f"{name}.toml").simulation.world.find("Earth")
     assert earth.j2 == pytest.approx(1.08263e-3)
     assert earth.atmosphere is True
+
+
+_SUN_BELT = """
+name = "x"
+[[body]]
+name = "Sun"
+kind = "star"
+mass = "1.989e30 kg"
+radius = "6.957e8 m"
+[[body]]
+name = "Jup"
+kind = "planet"
+mass = 1.9e27
+radius = 7e7
+parent = "Sun"
+orbit = { a = "5.2 AU" }
+{extra}
+"""
+
+
+def _sun_text(extra: str = "") -> str:
+    return _SUN_BELT.replace("{extra}", extra)
+
+
+def test_rings_round_trip():
+    text = _sun_text().replace(
+        'orbit = { a = "5.2 AU" }',
+        'orbit = { a = "5.2 AU" }\nrings = { inner = "9e7 m", outer = "1.4e8 m", color = [0.5, 0.6, 0.7], opacity = 0.5 }',
+    )
+    sc = loads_scenario(text)
+    rings = sc.simulation.world.find("Jup").rings
+    assert (rings.inner, rings.outer, rings.color, rings.opacity) == (9e7, 1.4e8, (0.5, 0.6, 0.7), 0.5)
+    again = loads_scenario(dumps_scenario(sc)).simulation.world.find("Jup").rings
+    assert again == rings
+
+
+def test_rings_inner_below_radius_rejected():
+    text = _sun_text().replace(
+        'orbit = { a = "5.2 AU" }', 'orbit = { a = "5.2 AU" }\nrings = { inner = "1e7 m", outer = "1.4e8 m" }'
+    )
+    with pytest.raises(ScenarioError, match="Jup.*inside"):
+        loads_scenario(text)
+
+
+def test_comet_flag_round_trip_and_kind_check():
+    text = _sun_text().replace("{x}", "") + """
+[[body]]
+name = "Halley"
+kind = "asteroid"
+mass = 2e14
+radius = 5000
+parent = "Sun"
+orbit = { a = "17 AU", e = 0.9 }
+comet = true
+"""
+    sc = loads_scenario(text)
+    assert sc.simulation.world.find("Halley").comet
+    assert loads_scenario(dumps_scenario(sc)).simulation.world.find("Halley").comet
+    with pytest.raises(ScenarioError, match="Jup.*comet"):
+        loads_scenario(_sun_text("comet = true"))
+
+
+def test_belt_round_trip_single_and_pair_parent():
+    text = _sun_text() + """
+[[belt]]
+name = "Main"
+parent = "Sun"
+inner = "2.2 AU"
+outer = "3.2 AU"
+count = 500
+max_e = 0.2
+tilt = 5
+spread = 3
+color = [0.1, 0.2, 0.3]
+seed = 7
+[[belt]]
+name = "Circum"
+parent = ["Sun", "Jup"]
+inner = "10 AU"
+outer = "12 AU"
+count = 100
+"""
+    sc = loads_scenario(text)
+    w = sc.simulation.world
+    main, circum = w.belts
+    assert main.parent == w.find("Sun").id and math.isclose(main.tilt, math.radians(5))
+    assert circum.parent == (w.find("Sun").id, w.find("Jup").id)
+    again = loads_scenario(dumps_scenario(sc)).simulation.world
+    for a, b in zip(w.belts, again.belts, strict=True):
+        assert (a.name, a.parent, a.count, a.seed, a.color) == (b.name, b.parent, b.count, b.seed, b.color)
+        assert a.inner == b.inner and a.outer == b.outer
+        assert math.isclose(a.tilt, b.tilt) and math.isclose(a.spread, b.spread) and a.max_e == b.max_e
+
+
+def test_belt_unknown_parent_is_scenario_error():
+    text = _sun_text() + '[[belt]]\nname = "B"\nparent = "Nope"\ninner = "1 AU"\nouter = "2 AU"\ncount = 10\n'
+    with pytest.raises(ScenarioError, match="belt 'B'.*Nope"):
+        loads_scenario(text)
+
+
+def test_belts_over_total_cap_is_scenario_error():
+    one = '[[belt]]\nname = "B{n}"\nparent = "Sun"\ninner = "1 AU"\nouter = "2 AU"\ncount = 20000\n'
+    text = _sun_text() + "".join(one.replace("{n}", str(n)) for n in range(3))
+    with pytest.raises(ScenarioError, match=r"belts total 60,000 rocks; the limit is 50,000"):
+        loads_scenario(text)
+
+
+def test_bad_belt_values_are_scenario_errors():
+    text = _sun_text() + '[[belt]]\nname = "B"\nparent = "Sun"\ninner = "2 AU"\nouter = "1 AU"\ncount = 10\n'
+    with pytest.raises(ScenarioError, match="belt 'B'"):
+        loads_scenario(text)
+
+
+def test_old_file_saves_without_rings_comet_belt_keys():
+    out = dumps_scenario(load_scenario("scenarios/earth_moon.toml"))
+    for key in ("rings", "comet", "belt"):
+        assert key not in out
+
+
+def test_rings_opacity_bounds():
+    from spacesim.core.bodies import Rings
+
+    assert Rings(inner=1e7, outer=2e7, opacity=0.0).opacity == 0.0
+    assert Rings(inner=1e7, outer=2e7, opacity=1.0).opacity == 1.0
+    for bad in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="opacity"):
+            Rings(inner=1e7, outer=2e7, opacity=bad)
+
+
+def test_bundled_saturn_loads_with_rings():
+    from spacesim.core.hierarchy import osculating_elements
+
+    w = load_scenario(SCENARIO_DIR / "saturn.toml").simulation.world
+    saturn = w.find("Saturn")
+    assert saturn.rings is not None
+    assert (saturn.rings.inner, saturn.rings.outer) == pytest.approx((74.5e6, 136.78e6))
+    assert saturn.pole == pytest.approx((0.08548, 0.07324, 0.99364), abs=1e-4)
+    ring_normal = np.array(saturn.pole)
+    for name in ("Mimas", "Enceladus", "Tethys", "Dione", "Rhea", "Titan"):
+        moon = w.find(name)
+        assert find_primary(w, moon.id) == saturn.id
+        rel = w.pos[w.index_of(moon.id)] - w.pos[w.index_of(saturn.id)]
+        vel = w.vel[w.index_of(moon.id)] - w.vel[w.index_of(saturn.id)]
+        h = np.cross(rel, vel)
+        # orbit lies in the ring plane: angular momentum is along the pole
+        assert abs(h @ ring_normal) / np.linalg.norm(h) == pytest.approx(1.0, abs=1e-6)
+        assert osculating_elements(w, moon.id)[1].e == pytest.approx(0.0, abs=1e-6)
+
+
+def test_bundled_binary_star_circumbinary_reference():
+    from spacesim.core.hierarchy import orbit_reference, tight_binaries
+
+    sc = load_scenario(SCENARIO_DIR / "binary_star.toml")
+    assert sc.start_paused
+    w = sc.simulation.world
+    a, b, planet = w.find("Star A"), w.find("Star B"), w.find("Tatooine")
+    assert (a.mass, b.mass) == pytest.approx((1.98847e30, 0.8 * 1.98847e30))
+    assert b.parent_id == a.id
+    assert find_primary(w, b.id) == a.id
+    assert find_primary(w, a.id) is None
+    assert tight_binaries(w) == [(a.id, b.id)] or tight_binaries(w) == [(b.id, a.id)]
+    centre, _vel, mu, primary = orbit_reference(w, planet.id)
+    assert primary == a.id
+    ia, ib = w.index_of(a.id), w.index_of(b.id)
+    barycentre = (a.mass * w.pos[ia] + b.mass * w.pos[ib]) / (a.mass + b.mass)
+    np.testing.assert_allclose(centre, barycentre)
+    assert mu == pytest.approx(6.6743e-11 * (a.mass + b.mass + planet.mass))
+    # the planet is bound and near-circular about the barycentre, not about Star A alone
+    rel = w.pos[w.index_of(planet.id)] - centre
+    v2 = float(np.sum((w.vel[w.index_of(planet.id)] - _vel) ** 2))
+    energy = v2 / 2 - mu / float(np.linalg.norm(rel))
+    assert -mu / (2 * energy) == pytest.approx(1.5 * 1.495978707e11, rel=0.01)
+    (belt,) = w.belts
+    assert belt.parent_ids == (a.id, b.id)
+    assert belt.count == 8000
+
+
+def test_solar_system_has_belt_and_halley():
+    w = load_scenario(SCENARIO_DIR / "solar_system.toml").simulation.world
+    (belt,) = w.belts
+    assert belt.name == "Main belt"
+    assert belt.parent_ids == (w.find("Sun").id,)
+    assert belt.count == 12000
+    assert belt.max_e == pytest.approx(0.15)
+    assert math.degrees(belt.spread) == pytest.approx(6.0)
+    halley = w.find("Halley's Comet")
+    assert halley.comet
+    assert halley.kind.value == "asteroid"
+    sun = w.find("Sun")
+    assert halley.parent_id == sun.id
+    # placed near perihelion (for show) so its tail is visible as soon as the scenario loads
+    r = np.linalg.norm(w.pos[w.index_of(halley.id)] - w.pos[w.index_of(sun.id)])
+    assert r < 2 * AU
+
+
+def test_all_bundled_scenarios_under_rock_cap():
+    from spacesim.core.belts import MAX_TOTAL_ROCKS
+
+    paths = sorted(SCENARIO_DIR.glob("*.toml"))
+    assert len(paths) >= 6
+    for path in paths:
+        w = load_scenario(path).simulation.world
+        assert sum(b.count for b in w.belts) <= MAX_TOTAL_ROCKS, path.name
