@@ -32,7 +32,7 @@ OpenGL 3.3. Add `--frames 300` to have it exit by itself after 300 frames.
 | `.` and `,` | Faster / slower time warp |
 | `F` | Focus the selected body |
 | `Home` | Return to the default focus |
-| `Delete` | Remove the selected body (asks first) |
+| `Delete` | Remove the selected body or belt (asks first) |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | New / open / save a scenario |
 | `Ctrl+A` | Add a body |
 | `Ctrl+R` | Reset to start |
@@ -94,9 +94,10 @@ Inspector. These settings persist between runs in `spacesim_settings.toml` in th
 
 - **Belts.** A belt is thousands of rocks drawn as particles on Kepler orbits about a parent body (or
   about a pair of bodies). Rocks are not simulated as bodies, so they cost almost nothing to move;
-  they are not pulled by or pulling on anything. Distant belts are thinned out automatically (level
-  of detail) and nearby rocks are drawn as small lumps. A scenario may hold at most 50,000 rocks in
-  total, and 20,000 per belt. Add one with Bodies > Add belt... or edit it in the Inspector.
+  they are not pulled by or pulling on anything. A distant belt fades into a translucent band (level
+  of detail); up close its rocks are drawn as points 1-3 pixels across. A scenario may hold at most
+  50,000 rocks in total, and 20,000 per belt. Add one with Bodies > Add belt... or edit it in the
+  Inspector; Remove belt... and the Delete key ask before removing it.
 - **Rings.** Give a planet `rings = { inner = "74500 km", outer = "136780 km" }`. The rings lie in the
   planet's equatorial plane (its `pole`), are banded, and the planet casts a shadow on them.
 - **Comets.** Mark an asteroid with `comet = true`. Near a star it grows an ion tail pointing away from
@@ -244,7 +245,9 @@ Scenarios are TOML files in [`scenarios/`](scenarios/):
 | `saturn.toml` | Saturn with its rings and six major moons in the ring plane |
 | `binary_star.toml` | Two stars, a circumbinary planet and a belt around the pair (opens paused) |
 
-`solar_system.toml` also includes a 12,000-rock main asteroid belt and Halley's Comet.
+`solar_system.toml` also includes a 12,000-rock main asteroid belt and Halley's Comet. Halley is
+moved for show: it starts near perihelion, about 0.9 AU from the Sun with its tail out, rather than
+at its real J2000 position near aphelion.
 
 ### Writing your own
 

@@ -106,7 +106,9 @@ mass = "2.2e14 kg"
 radius = "5.5 km"
 color = [0.8, 0.9, 1.0]
 comet = true
-orbit = { a = "17.83 AU", e = 0.967, i = 162.3, raan = 58.42, argp = 111.33, M = 66.4 }
+# Moved for show: the real J2000 Halley sits near aphelion (M = 66.4 deg, ~25 AU out, no tail).
+# M = 359.6 deg puts it ~0.9 AU from the Sun on the way in, tail out, about a month before perihelion.
+orbit = { a = "17.83 AU", e = 0.967, i = 162.3, raan = 58.42, argp = 111.33, M = 359.6 }
 
 [[belt]]
 name = "Main belt"

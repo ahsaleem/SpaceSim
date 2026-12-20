@@ -7,6 +7,7 @@ import pytest
 
 from spacesim.core.hierarchy import find_primary
 from spacesim.core.scenario import ScenarioError, dumps_scenario, load_scenario, loads_scenario
+from spacesim.core.units import AU
 from spacesim.paths import SCENARIO_DIR
 
 MINI = '''
@@ -510,6 +511,9 @@ def test_solar_system_has_belt_and_halley():
     assert halley.kind.value == "asteroid"
     sun = w.find("Sun")
     assert halley.parent_id == sun.id
+    # placed near perihelion (for show) so its tail is visible as soon as the scenario loads
+    r = np.linalg.norm(w.pos[w.index_of(halley.id)] - w.pos[w.index_of(sun.id)])
+    assert r < 2 * AU
 
 
 def test_all_bundled_scenarios_under_rock_cap():
