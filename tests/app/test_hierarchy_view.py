@@ -1,12 +1,14 @@
 from spacesim.app.hierarchy_view import (
     MENU_GROUP,
     Node,
+    around_text,
     chunk_children,
     focus_choices,
     remove_message,
     tree,
 )
 from spacesim.core.bodies import Body
+from spacesim.core.scenario import load_scenario
 from spacesim.core.world import World
 
 
@@ -84,3 +86,12 @@ def test_duplicate_names_stay_distinct_by_id():
     b = w.add(Body("Twin", "moon", 1.0, 1.0, parent_id=p), [2e7, 0, 0], [0, 0, 0])
     assert [n.body_id for n in tree(w)[0].children] == [a, b]
     assert [i for i, _ in focus_choices(w)] == [p, a, b]
+
+
+def test_around_text_names_both_stars_for_a_circumbinary_planet(sun_earth_moon_iss):
+    w = load_scenario("scenarios/binary_star.toml").simulation.world
+    star_a = w.find("Star A").id
+    assert around_text(w, w.find("Tatooine").id, star_a) == "Star A + Star B"
+    assert around_text(w, w.find("Star B").id, star_a) == "Star A"
+    sem = sun_earth_moon_iss
+    assert around_text(sem, sem.find("Moon").id, sem.find("Earth").id) == "Earth"

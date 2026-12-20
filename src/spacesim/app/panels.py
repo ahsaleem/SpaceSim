@@ -18,7 +18,14 @@ from spacesim.app.format import (
     sim_clock,
     warp_label,
 )
-from spacesim.app.hierarchy_view import Node, belts_by_anchor, chunk_children, remove_message, tree
+from spacesim.app.hierarchy_view import (
+    Node,
+    around_text,
+    belts_by_anchor,
+    chunk_children,
+    remove_message,
+    tree,
+)
 from spacesim.app.orbit_preview import PreviewView
 from spacesim.app.settings import (
     AMBIENT_RANGE,
@@ -47,12 +54,17 @@ LIGHT_MODE_LABELS = {
     LightMode.FIXED: "Fixed direction",
 }
 
-_remove_request: dict = {"body_id": None}
+_remove_request: dict = {"body_id": None, "belt_id": None}
 
 
 def request_remove(body_id: int) -> None:
     """Ask for the Remove confirmation (it opens from draw_remove_dialog, in its own ID scope)."""
     _remove_request["body_id"] = body_id
+
+
+def request_remove_belt(belt_id: int) -> None:
+    """Ask for the Remove confirmation for a belt (drawn by draw_remove_dialog, like a body's)."""
+    _remove_request["belt_id"] = belt_id
 
 
 def _edit_body(state: AppState, body_id: int) -> None:
@@ -143,6 +155,7 @@ def _row(label: str, value: str) -> None:
 _FIELD_COLUMN = 110
 _PREVIEW_SIZE = (360.0, 220.0)
 _REMOVE_POPUP = "Remove body?"
+_REMOVE_BELT_POPUP = "Remove belt?"
 OPEN_ORBIT_NOTE = "Open orbit - edit by burns or scenario file"
 _preview_view = PreviewView(*_PREVIEW_SIZE)
 
@@ -172,7 +185,7 @@ def _orbit_readout(state: AppState, body: Body) -> None:
         return
     primary_id, el = osc
     mu = orbit_reference(world, body.id)[2]
-    _row("Around", world.get(primary_id).name)
+    _row("Around", around_text(world, body.id, primary_id))
     if not el.is_open:
         _row("Semi-major axis", format_distance(el.a))
     _row("Eccentricity", f"{el.e:.4f}")
@@ -186,8 +199,7 @@ def _orbit_readout(state: AppState, body: Body) -> None:
 
 def _edit_section(state: AppState, body: Body) -> None:
     draft = state.edit
-    parent = state.scenario.simulation.world.get(draft.parent_id)
-    imgui.text_disabled(f"Editing the orbit around {parent.name}")
+    imgui.text_disabled(f"Editing the orbit around {commands.edit_frame_name(state, body.id)}")
     orbit_editor(draft, _preview_view, "inspector")
     commands.sync_ghost(state)  # every frame: cheap, and the draft may have changed
     if imgui.button("Apply"):
@@ -322,7 +334,7 @@ def _appearance_section(state: AppState, body: Body) -> None:
 
 
 def draw_remove_dialog(state: AppState) -> None:
-    """The one Remove confirmation modal. Call once per frame from the top level of the GUI."""
+    """The Remove confirmation modals (body and belt). Call once per frame from the GUI's top level."""
     world = state.scenario.simulation.world
     body_id = _remove_request["body_id"]
     if body_id is not None:
@@ -331,19 +343,44 @@ def draw_remove_dialog(state: AppState) -> None:
             _remove_request["target"] = body_id
             imgui.open_popup(_REMOVE_POPUP)
     opened, _ = imgui.begin_popup_modal(_REMOVE_POPUP, None, imgui.WindowFlags_.always_auto_resize)
+    if opened:
+        target = _remove_request.get("target")
+        if target is None or not any(b.id == target for b in world.bodies):
+            imgui.close_current_popup()  # the body vanished (collision) while the modal was open
+        else:
+            imgui.text(remove_message(world, target))
+            _confirm_buttons(lambda: commands.remove_body(state, target))
+        imgui.end_popup()
+    _draw_remove_belt_dialog(state)
+
+
+def _confirm_buttons(remove) -> None:
+    if imgui.button("Remove"):
+        remove()
+        imgui.close_current_popup()
+    imgui.same_line()
+    if imgui.button("Cancel"):
+        imgui.close_current_popup()
+
+
+def _draw_remove_belt_dialog(state: AppState) -> None:
+    world = state.scenario.simulation.world
+    belt_id = _remove_request["belt_id"]
+    if belt_id is not None:
+        _remove_request["belt_id"] = None
+        if any(b.id == belt_id for b in world.belts):
+            _remove_request["belt_target"] = belt_id
+            imgui.open_popup(_REMOVE_BELT_POPUP)
+    opened, _ = imgui.begin_popup_modal(_REMOVE_BELT_POPUP, None, imgui.WindowFlags_.always_auto_resize)
     if not opened:
         return
-    target = _remove_request.get("target")
-    if target is None or not any(b.id == target for b in world.bodies):
-        imgui.close_current_popup()  # the body vanished (collision) while the modal was open
+    target = _remove_request.get("belt_target")
+    belt = next((b for b in world.belts if b.id == target), None)
+    if belt is None:
+        imgui.close_current_popup()  # the belt went with its parent while the modal was open
     else:
-        imgui.text(remove_message(world, target))
-        if imgui.button("Remove"):
-            commands.remove_body(state, target)
-            imgui.close_current_popup()
-        imgui.same_line()
-        if imgui.button("Cancel"):
-            imgui.close_current_popup()
+        imgui.text(f"Remove {belt.name} ({belt.count:,} rocks)?")
+        _confirm_buttons(lambda: commands.remove_belt(state, belt.id))
     imgui.end_popup()
 
 
@@ -442,8 +479,8 @@ def belt_section(state: AppState, belt: Belt) -> None:
     _colour_field(("belt", belt.id, "color"), "Colour", belt.color,
                   lambda rgb: commands.edit_belt(state, belt.id, color=rgb))
     imgui.separator()
-    if imgui.button("Remove belt"):
-        commands.remove_belt(state, belt.id)
+    if imgui.button("Remove belt..."):
+        request_remove_belt(belt.id)
 
 
 def _rings_section(state: AppState, body: Body) -> None:

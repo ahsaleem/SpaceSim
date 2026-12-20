@@ -8,7 +8,7 @@ from spacesim.app import belt_dialog, commands
 from spacesim.app.hierarchy_view import belts_by_anchor
 from spacesim.app.settings import SETTINGS_FILE, load_options, save_options
 from spacesim.app.state import AppState
-from spacesim.core.belts import MAX_TOTAL_ROCKS, belt_elements
+from spacesim.core.belts import MAX_TOTAL_ROCKS, belt_elements, belt_positions, sync_belt_mu
 from spacesim.core.bodies import Body, BodyKind, Rings
 from spacesim.core.scenario import load_scenario
 from spacesim.render.camera import OrbitCamera
@@ -87,6 +87,22 @@ def test_edit_belt_regenerates_same_seed(state):
     assert np.all(n["a"] <= 3e8) and np.all(n["a"] >= 1e8)
 
 
+def test_edit_belt_name_or_colour_keeps_rocks_after_reepoch(state):
+    bid = add(state)
+    world = w(state)
+    world.time = 5e5
+    world.set_mass(world.find("Earth").id, 1.5 * world.find("Earth").mass)
+    sync_belt_mu(world)  # re-epochs the belt: its epoch is no longer t = 0
+    assert world.belts[0]._epoch_time == 5e5
+    world.time = 7e5
+    before = belt_positions(world, world.belts[0]).copy()
+    commands.edit_belt(state, bid, name="Renamed")
+    commands.edit_belt(state, bid, color=(0.1, 0.2, 0.3))
+    np.testing.assert_array_equal(belt_positions(world, world.belts[0]), before)
+    commands.edit_belt(state, bid, max_e=0.2)  # an orbital edit regenerates the rocks
+    assert np.abs(belt_positions(world, world.belts[0]) - before).max() > 1e3
+
+
 def test_edit_belt_bad_values_change_nothing(state):
     bid = add(state)
     old = w(state).belts[0]
@@ -146,8 +162,10 @@ def test_set_rings_and_comet_commands(state):
     iss = world.find("ISS")
     state.dirty = False
     rings = Rings(1.5 * earth.radius, 2.5 * earth.radius)
+    edits = world.edits
     commands.set_rings(state, earth.id, rings)
     assert earth.rings is rings and state.dirty
+    assert world.edits > edits  # the world was invalidated
     state.dirty = False
     with pytest.raises(ValueError):
         commands.set_rings(state, earth.id, Rings(0.5 * earth.radius, earth.radius))

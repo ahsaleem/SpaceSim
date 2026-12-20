@@ -6,9 +6,10 @@ import pytest
 from spacesim.app import commands
 from spacesim.app.state import AppState
 from spacesim.core.bodies import Body
-from spacesim.core.hierarchy import find_primary
+from spacesim.core.hierarchy import circumbinary_pair, find_primary, osculating_elements
 from spacesim.core.kepler import OrbitalElements
 from spacesim.core.scenario import load_scenario
+from spacesim.core.units import AU, G
 from spacesim.render.camera import OrbitCamera
 from spacesim.render.renderer import RenderOptions
 from spacesim.render.trails import Trails
@@ -585,3 +586,70 @@ def test_set_physics_valid_marks_dirty_and_invalidates(state):
     assert (earth.j2, earth.atmosphere, earth.drag) == (2e-3, False, 5.0)
     assert state.dirty
     assert w(state).j2[w(state).index_of(earth.id)] == 2e-3
+
+
+# -- circumbinary orbits (Tatooine in the binary-star scenario) ---------------------------------
+
+
+@pytest.fixture
+def binary():
+    path = Path("scenarios/binary_star.toml")
+    return AppState(load_scenario(path), path, OrbitCamera(), RenderOptions(), Trails())
+
+
+def test_circumbinary_planet_is_edited_about_the_pair(binary):
+    wd = w(binary)
+    tat = wd.find("Tatooine")
+    a, b = wd.find("Star A"), wd.find("Star B")
+    el = commands.parent_elements(binary, tat.id)
+    readout = osculating_elements(wd, tat.id)[1]
+    assert not el.is_open and el.e < 1e-6  # circular about the barycentre, not e = 8 about Star A
+    assert el.a == pytest.approx(readout.a, rel=1e-12) and el.e == pytest.approx(readout.e, abs=1e-12)
+    assert commands.edit_frame_name(binary, tat.id) == "Star A + Star B"
+    commands.begin_edit(binary, tat.id)
+    draft = binary.edit
+    assert draft is not None and draft.partner_id == b.id and draft.parent_id == a.id
+    assert draft.mu == pytest.approx(G * (a.mass + b.mass + tat.mass), rel=1e-12)
+    separation = np.linalg.norm(wd.pos[wd.index_of(a.id)] - wd.pos[wd.index_of(b.id)])
+    b_reach = separation * a.mass / (a.mass + b.mass) + b.radius  # Star B's path, from the barycentre
+    assert draft.parent_radius == pytest.approx(b_reach, rel=1e-9) and draft.parent_radius < draft.a
+    assert binary.ghost.parent_id == a.id and binary.ghost.partner_id == b.id
+
+
+def test_circumbinary_edit_round_trips_and_stays_bound(binary):
+    wd = w(binary)
+    tat = wd.find("Tatooine")
+    commands.begin_edit(binary, tat.id)
+    draft = binary.edit
+    assert draft.a == pytest.approx(1.5 * AU, rel=1e-6)
+    draft.set_field_text("a", "2 AU")
+    commands.apply_elements(binary, tat.id, draft.elements())
+    commands.end_edit(binary)
+    el = commands.parent_elements(binary, tat.id)
+    assert el.a == pytest.approx(2 * AU, rel=1e-9) and el.e < 1e-6
+    _primary, readout = osculating_elements(wd, tat.id)
+    assert circumbinary_pair(wd, tat.id) == (wd.find("Star A").id, wd.find("Star B").id)
+    assert readout.a == pytest.approx(2 * AU, rel=1e-9)
+    sim = binary.scenario.simulation
+    for _ in range(200):  # ~ a third of the new orbit: still bound to the pair, still near-circular
+        sim.step(86400.0)
+    _primary, later = osculating_elements(wd, tat.id)
+    assert circumbinary_pair(wd, tat.id) is not None
+    assert not later.is_open and later.e < 0.05
+    assert later.a == pytest.approx(2 * AU, rel=0.05)
+
+
+def test_plain_planet_still_edited_about_its_parent(state):
+    wd = w(state)
+    moon = wd.find("Moon")
+    commands.begin_edit(state, moon.id)
+    assert state.edit.partner_id is None and state.ghost.partner_id is None
+    assert commands.edit_frame_name(state, moon.id) == "Earth"
+
+
+def test_circumbinary_edit_ends_when_the_partner_star_goes(binary):
+    tat = w(binary).find("Tatooine")
+    commands.begin_edit(binary, tat.id)
+    w(binary).remove(w(binary).find("Star B").id)
+    commands.sync_after_world_change(binary)
+    assert binary.edit is None and binary.ghost is None

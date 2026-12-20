@@ -127,7 +127,7 @@ class Viewport:
         if pressed(Key.home, False):
             commands.focus_default(state)
         if state.selected_belt is not None and pressed(Key.delete, False):
-            commands.remove_belt(state, state.selected_belt)
+            panels.request_remove_belt(state.selected_belt)
         if state.selected_id is None:
             return
         if pressed(Key.f, False):

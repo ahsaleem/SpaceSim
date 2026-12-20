@@ -90,7 +90,11 @@ def _field(draft: OrbitDraft, st: dict, name: str, label: str, key: str) -> bool
 
 
 def _readouts(draft: OrbitDraft) -> None:
-    suffix = " above the innermost stable orbit" if draft.above_isco else ""
+    suffix = ""
+    if draft.above_isco:
+        suffix = " above the innermost stable orbit"
+    elif draft.partner_id is not None:
+        suffix = " outside the pair"  # measured from the edge of both stars' paths
     imgui.text(
         f"Periapsis altitude{suffix} {format_distance(draft.periapsis_altitude)}"
         f"  ({draft.speed_at_periapsis / 1000:.3f} km/s)"

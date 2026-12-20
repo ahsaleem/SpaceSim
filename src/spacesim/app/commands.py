@@ -15,6 +15,7 @@ from spacesim.core.belts import MAX_TOTAL_ROCKS, Belt
 from spacesim.core.bodies import MAX_DRAG, MAX_J2, TEST_PARTICLE_KINDS, Body, BodyKind, Rings
 from spacesim.core.collisions import CollisionEvent
 from spacesim.core.events import Event
+from spacesim.core.hierarchy import circumbinary_pair
 from spacesim.core.kepler import OrbitalElements, elements_to_state, state_to_elements
 from spacesim.core.maneuvers import BurnEvent, NodeAt, apply_burn, node_time, schedule
 from spacesim.core.propulsion import Engine, Maneuver
@@ -112,16 +113,51 @@ def _require_massive(world: World, parent_id: int) -> None:
         )
 
 
-def parent_elements(state: AppState, body_id: int) -> OrbitalElements | None:
-    """Elements of a body relative to its parent (the frame apply_elements uses), or None."""
-    world = _world(state)
-    body = world.get(body_id)
+def _edit_frame(world: World, body: Body) -> tuple[np.ndarray, np.ndarray, float, int | None] | None:
+    """(centre_pos, centre_vel, mu, partner_id) of the frame a body's orbit is edited in, or None.
+
+    Normally the parent. A body orbiting both bodies of a tight binary that includes its parent
+    (orbit_reference's barycentric case) is edited about the pair's barycentre, with mu summed over
+    the pair and the body; partner_id is then the parent's companion.
+    """
     if body.parent_id is None or body.parent_id not in _ids(world):
         return None
     parent = world.get(body.parent_id)
-    i, j = world.index_of(body_id), world.index_of(parent.id)
-    mu = G * (parent.mass + body.mass)
-    return state_to_elements(mu, world.pos[i] - world.pos[j], world.vel[i] - world.vel[j])
+    pair = circumbinary_pair(world, body.id)
+    if pair is not None and body.parent_id in pair:
+        partner = world.get(pair[1] if pair[0] == body.parent_id else pair[0])
+        rows = [world.index_of(parent.id), world.index_of(partner.id)]
+        masses = np.array([parent.mass, partner.mass])
+        total = masses.sum()
+        centre_pos = (world.pos[rows] * masses[:, None]).sum(axis=0) / total
+        centre_vel = (world.vel[rows] * masses[:, None]).sum(axis=0) / total
+        return centre_pos, centre_vel, G * (total + body.mass), partner.id
+    j = world.index_of(parent.id)
+    return world.pos[j].copy(), world.vel[j].copy(), G * (parent.mass + body.mass), None
+
+
+def edit_frame_name(state: AppState, body_id: int) -> str:
+    """What a body's orbit is edited around: its parent's name, or "A + B" for a binary pair."""
+    world = _world(state)
+    body = world.get(body_id)
+    frame = _edit_frame(world, body)
+    if frame is None:
+        return "nothing"
+    names = [world.get(body.parent_id).name]
+    if frame[3] is not None:
+        names.append(world.get(frame[3]).name)
+    return " + ".join(names)
+
+
+def parent_elements(state: AppState, body_id: int) -> OrbitalElements | None:
+    """Elements of a body in the frame apply_elements uses (parent, or binary barycentre), or None."""
+    world = _world(state)
+    frame = _edit_frame(world, world.get(body_id))
+    if frame is None:
+        return None
+    centre_pos, centre_vel, mu, _ = frame
+    i = world.index_of(body_id)
+    return state_to_elements(mu, world.pos[i] - centre_pos, world.vel[i] - centre_vel)
 
 
 def add_body(state: AppState, body: Body, parent_id: int, el: OrbitalElements) -> int:
@@ -163,36 +199,38 @@ def add_body_free(state: AppState, body: Body, pos_rel, vel_rel) -> int:
 
 
 def apply_elements(state: AppState, body_id: int, el: OrbitalElements) -> None:
-    """Re-place a body on `el` around its parent; its moons and satellites move along with it."""
+    """Re-place a body on `el` in its edit frame (see parent_elements); its moons move along."""
     world = _world(state)
     body = world.get(body_id)
-    if body.parent_id is None or body.parent_id not in _ids(world):
+    frame = _edit_frame(world, body)
+    if frame is None:
         raise ValueError(f"{body.name} has no parent to orbit")
     _require_massive(world, body.parent_id)
-    mu = G * (world.get(body.parent_id).mass + body.mass)
+    centre_pos, centre_vel, mu, _ = frame
     dr, dv = elements_to_state(mu, el)
-    pi, bi = world.index_of(body.parent_id), world.index_of(body_id)
-    world.shift_family(body_id, world.pos[pi] + dr - world.pos[bi], world.vel[pi] + dv - world.vel[bi])
+    bi = world.index_of(body_id)
+    world.shift_family(body_id, centre_pos + dr - world.pos[bi], centre_vel + dv - world.vel[bi])
     state.trails.forget(body_id)
     state.mark_dirty()
     state.status = f"Updated orbit of {body.name}"
 
 
 def begin_edit(state: AppState, body_id: int) -> None:
-    """Start editing a body's orbit around its parent; the draft is shown as a ghost orbit."""
+    """Start editing a body's orbit in its edit frame; the draft is shown as a ghost orbit."""
     world = _world(state)
     body = world.get(body_id)
-    el = parent_elements(state, body_id)
-    if el is None:
+    frame = _edit_frame(world, body)
+    if frame is None:
         state.status = f"{body.name} has no parent to orbit"
-        return
-    if el.is_open:
-        state.status = "Open orbit - edit by burns or scenario file"
         return
     if not world.get(body.parent_id).is_massive:
         state.status = f"{world.get(body.parent_id).name} is too light to orbit"
         return
-    state.edit = OrbitDraft.for_parent(world, body.parent_id, body.mass, el, body_id)
+    el = parent_elements(state, body_id)
+    if el.is_open:
+        state.status = "Open orbit - edit by burns or scenario file"
+        return
+    state.edit = OrbitDraft.for_parent(world, body.parent_id, body.mass, el, body_id, frame[3])
     sync_ghost(state)
 
 
@@ -205,7 +243,7 @@ def end_edit(state: AppState) -> None:
 def sync_ghost(state: AppState) -> None:
     """Show the edit draft as the ghost orbit (call after the draft changes)."""
     draft = state.edit
-    state.ghost = None if draft is None else Ghost(draft.parent_id, draft.elements())
+    state.ghost = None if draft is None else Ghost(draft.parent_id, draft.elements(), draft.partner_id)
 
 
 def set_appearance(
@@ -453,6 +491,8 @@ def remove_node(state: AppState, body_id: int, node: Maneuver) -> None:
 
 
 BELT_EDITABLE = ("name", "inner", "outer", "count", "max_e", "tilt", "spread", "color")
+# fields that place the rocks; an edit that changes none of them keeps the rocks where they are
+_BELT_ORBIT_FIELDS = ("inner", "outer", "count", "max_e", "tilt", "spread", "seed", "parent")
 
 
 def _unique_belt_name(world: World) -> str:
@@ -488,7 +528,8 @@ def add_belt(
 
 
 def edit_belt(state: AppState, belt_id: int, **fields) -> None:
-    """Change belt fields. Builds a new Belt from the same seed (its rock cache is never reused)."""
+    """Change belt fields. Builds a new Belt from the same seed; a name or colour edit keeps the
+    rocks' epoch (and their cache), any other edit regenerates them from the seed."""
     world = _world(state)
     unknown = set(fields) - set(BELT_EDITABLE)
     if unknown:
@@ -506,6 +547,9 @@ def edit_belt(state: AppState, belt_id: int, **fields) -> None:
     if total > MAX_TOTAL_ROCKS:
         raise ValueError(f"belts total {total:,} rocks; the limit is {MAX_TOTAL_ROCKS:,}")
     new.mu = old.mu
+    if all(getattr(new, f) == getattr(old, f) for f in _BELT_ORBIT_FIELDS):
+        # same rocks on the same orbits (a name or colour edit): keep the epoch so none jump
+        new._epoch_time, new._m_epoch, new._cache = old._epoch_time, old._m_epoch, old._cache
     world.belts[row] = new
     state.mark_dirty()
     state.status = f"Updated {new.name}"
